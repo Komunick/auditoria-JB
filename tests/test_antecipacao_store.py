@@ -74,8 +74,8 @@ def main() -> int:
     store = AntecipacaoStore(caminho)
     checar(store.contar("aliquota") == 28, "reabrir o banco nao pode duplicar")
     config = store.configuracao()
-    # Sugestao de metodo: o confirmado pelo Fiscal (P-01, 27/11/2026).
-    checar(config["metodo_padrao"] == ab.METODO_DIFERENCA_ALIQUOTAS
+    # Sugestao na importacao: antecipacao parcial (Fiscal, 30/11/2026).
+    checar(config["metodo_padrao"] == ab.METODO_PARCIAL
            and config["reducao_percentual"] == "20"
            and config["dia_vencimento"] == 25, config)
 
@@ -277,8 +277,10 @@ def main() -> int:
     checar(linha["aprovado"] == 16981 + 22075, linha["aprovado"])
     checar(linha["em_revisao"] == 10692 + 20755, linha["em_revisao"])
     checar(linha["notas"] == 4 and linha["aprovadas"] == 2, linha)
-    # Reducao simulada so sobre REVENDA: o item 4 da nota 4 virou uso e consumo.
-    checar(linha["aprovado_revenda"] == 16981 + 16981, linha["aprovado_revenda"])
+    # As duas notas usam a base por dentro: tudo e' DIFAL, que nao tem a
+    # reducao de 20% (spec 032).
+    checar(linha["aprovado_parcial"] == 0 and linha["aprovado_difal"] == 39056
+           and linha["aprovado_total_st"] == 0, linha)
     # P-04: sem o credenciamento na SEFAZ-BA nao ha reducao simulada.
     checar(linha["reducao_simulada"] is None and linha["credenciada"] is False,
            linha)
@@ -286,8 +288,23 @@ def main() -> int:
                          **QUEM)
     linha = store.resumo(competencia="10/2026")[0]
     checar(linha["credenciada"] is True, linha)
-    checar(linha["reducao_simulada"] == 6792, linha["reducao_simulada"])
-    checar(linha["aprovado_com_reducao"] == 39056 - 6792, linha)
+    checar(linha["reducao_simulada"] is None,
+           f"DIFAL nao tem reducao, mesmo credenciada: {linha}")
+    # O item da nota 1 passa a antecipacao parcial: 1.000 x 13,5% = 135,00,
+    # e a reducao simulada alcanca so ele: 20% de 135,00 = 27,00.
+    d1 = store.reabrir(r1["nota_id"], "Compra para revenda: antecipacao parcial",
+                       revision=store.detalhar(r1["nota_id"])["revision"], **QUEM)
+    d1 = store.alterar_itens(r1["nota_id"], [d1["itens"][0]["id"]],
+                             modalidade=ab.MODALIDADE_PARCIAL,
+                             revision=d1["revision"], **QUEM)
+    checar(d1["itens"][0]["a_recolher"] == 13500
+           and d1["itens"][0]["memoria"]["tipo"] == "parcial", d1["itens"][0])
+    store.aprovar(r1["nota_id"], revision=d1["revision"], **QUEM)
+    linha = store.resumo(competencia="10/2026")[0]
+    checar(linha["aprovado"] == 13500 + 22075 and linha["aprovado_parcial"] == 13500
+           and linha["aprovado_difal"] == 22075, linha)
+    checar(linha["reducao_simulada"] == 2700, linha["reducao_simulada"])
+    checar(linha["aprovado_com_reducao"] == 35575 - 2700, linha)
     checar(linha["vencimento_referencia"] == "2026-11-25", linha)
     checar(store.resumo(competencia="09/2026") == [], "mes sem nota")
 
@@ -295,7 +312,7 @@ def main() -> int:
     checar(store.resumo()[0]["reducao_simulada"] is None,
            "fora do Simples nao ha simulacao de reducao")
     store.definir_regime(fab.CNPJ_DEST, ab.REGIME_SIMPLES, **QUEM)
-    checar(store.resumo()[0]["reducao_simulada"] == 6792,
+    checar(store.resumo()[0]["reducao_simulada"] == 2700,
            "o credenciamento sobrevive a troca de regime")
 
     exportados = store.itens_para_exportar(competencia="2026-10",

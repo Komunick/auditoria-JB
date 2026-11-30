@@ -24,10 +24,11 @@ from ..core.planilha_segura import (cnpj_formatado, escrever_cabecalho,
 from .antecipacao_store import ESTADOS
 
 AVISO_HOMOLOGACAO = (
-    "Cálculo de apoio à conferência. Para empresa do Simples Nacional o "
-    "Fiscal confirmou a diferença de alíquotas sobre a base por dentro; "
-    "para outro regime o método não foi confirmado. O crédito presumido não "
-    "é crédito escritural do Simples Nacional.")
+    "Cálculo de apoio à conferência. Antecipação parcial: valor da operação "
+    "× diferença entre a alíquota interna e a interestadual. DIFAL: base por "
+    "dentro × diferença de alíquotas, confirmado para empresa do Simples "
+    "Nacional (para outro regime, não). O crédito presumido não é crédito "
+    "escritural do Simples Nacional.")
 AVISO_REDUCAO = (
     "A redução é simulação, só para empresa do Simples Nacional marcada como "
     "credenciada na SEFAZ-BA. O credenciamento é informado por uma pessoa; o "
@@ -142,8 +143,8 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_texto(aba, linha, 29, " | ".join(
             p["mensagem"] for p in item["pendencias"]))
         escrever_texto(aba, linha, 30, ESTADOS.get(item["estado"], item["estado"]))
-        escrever_texto(aba, linha, 31,
-                       ab.MODALIDADES.get(item.get("modalidade") or "", ""))
+        escrever_texto(aba, linha, 31, ab.MODALIDADES.get(
+            memoria.get("tipo") or item.get("modalidade") or "", ""))
         _percentual(aba, linha, 32, memoria.get("mva_original"))
         _percentual(aba, linha, 33, memoria.get("mva_aplicada"))
         linha += 1
@@ -157,7 +158,7 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         "A recolher (aprovado)", "Em revisão (não liberado)",
         "Itens aguardando decisão", "Itens fora do cálculo",
         "Redução simulada", "Aprovado com redução", "Vencimento de referência",
-        "Antecipação parcial e DIFAL (aprovado)",
+        "Antecipação parcial (aprovado)", "DIFAL (aprovado)",
         "Antecipação total (aprovado)"])
     linha = 2
     for total in totais:
@@ -179,7 +180,8 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_texto(resumo, linha, 13,
                        _data_br(total["vencimento_referencia"]))
         escrever_moeda(resumo, linha, 14, total.get("aprovado_parcial"))
-        escrever_moeda(resumo, linha, 15, total.get("aprovado_total_st"))
+        escrever_moeda(resumo, linha, 15, total.get("aprovado_difal"))
+        escrever_moeda(resumo, linha, 16, total.get("aprovado_total_st"))
         linha += 1
     resumo.column_dimensions["B"].width = 38
 
