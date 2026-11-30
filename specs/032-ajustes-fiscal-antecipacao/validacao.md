@@ -55,3 +55,9 @@ frete, dois itens):
 - O PDF do DANFE exibido no navegador real (no teste a nota sintética não tem
   o que o DANFE exige; a rota responde com o erro explícito de sempre).
 - Nada foi implantado.
+
+## Publicação
+
+- PR #58 para `dev`. Merge na `dev` e promoção para a `main` autorizados pela
+  direção em 30/11/2026, junto com a conversão das 35 notas em revisão para
+  antecipação parcial ("pode publicar e fazer as duas outras ideias").
