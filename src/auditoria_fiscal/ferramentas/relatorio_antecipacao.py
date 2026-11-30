@@ -35,6 +35,20 @@ AVISO_REDUCAO = (
     "(arts. 274 e 332 do RICMS/BA).")
 
 
+AVISO_TOTAL = (
+    "Antecipação total (ST com MVA): a modalidade e a MVA de cada item são "
+    "escolhidas por quem revisa. A redução simulada não alcança a "
+    "antecipação total. Códigos de receita do DAE, só como referência: "
+    + "; ".join(f"{d['codigo']} {d['descricao']}"
+                for d in ab.CODIGOS_RECEITA.values()) + ".")
+
+_ROTULO_CONTA = {
+    **ab.METODOS,
+    ab.MVA_AJUSTADA: "Com a MVA ajustada",
+    ab.MVA_SEM_AJUSTE: "Com a MVA sem ajuste",
+}
+
+
 def _centavos_texto(texto) -> int | None:
     valor = ab.para_decimal(texto)
     return ab.centavos(valor) if valor is not None else None
@@ -87,12 +101,14 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         "Alíq. interestadual", "Tipo de crédito", "Crédito", "Alíq. interna",
         "Divisor", "Base de cálculo", "ICMS interno", "A recolher",
         "Pelos outros métodos", "Decisão", "Motivo da decisão", "Decidido por",
-        "Pendências e avisos", "Situação da nota"])
+        "Pendências e avisos", "Situação da nota", "Modalidade",
+        "MVA original", "MVA aplicada"])
     linha = 2
     for item in itens:
         memoria = item["memoria"]
+        total = item.get("modalidade") == ab.MODALIDADE_TOTAL
         comparativos = " | ".join(
-            f"{ab.METODOS.get(c['metodo'], c['metodo'])}: "
+            f"{_ROTULO_CONTA.get(c['metodo'], c['metodo'])}: "
             + (_brl(c["a_recolher"]) if c.get("a_recolher") is not None else "—")
             for c in memoria.get("comparativos") or [])
         valores = [
@@ -103,7 +119,8 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
             item["num_item"] or str(item["ordem"]), item["descricao"],
             item["ncm"], item["cfop"], item["cst"],
             ab.FINALIDADES.get(item["finalidade"], "A definir"),
-            ab.METODOS.get(item["metodo"], item["metodo"])]
+            ab.MODALIDADES[ab.MODALIDADE_TOTAL] if total
+            else ab.METODOS.get(item["metodo"], item["metodo"])]
         for coluna, valor in enumerate(valores, start=1):
             escrever_texto(aba, linha, coluna, valor)
         escrever_moeda(aba, linha, 16, _centavos_texto(memoria.get("valor_operacao")))
@@ -125,6 +142,10 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_texto(aba, linha, 29, " | ".join(
             p["mensagem"] for p in item["pendencias"]))
         escrever_texto(aba, linha, 30, ESTADOS.get(item["estado"], item["estado"]))
+        escrever_texto(aba, linha, 31,
+                       ab.MODALIDADES.get(item.get("modalidade") or "", ""))
+        _percentual(aba, linha, 32, memoria.get("mva_original"))
+        _percentual(aba, linha, 33, memoria.get("mva_aplicada"))
         linha += 1
     for letra, largura in (("B", 34), ("E", 48), ("G", 34), ("J", 40),
                            ("O", 30), ("AA", 40), ("AC", 70)):
@@ -135,7 +156,9 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         "Competência", "Empresa", "CNPJ", "Regime", "Notas", "Aprovadas",
         "A recolher (aprovado)", "Em revisão (não liberado)",
         "Itens aguardando decisão", "Itens fora do cálculo",
-        "Redução simulada", "Aprovado com redução", "Vencimento de referência"])
+        "Redução simulada", "Aprovado com redução", "Vencimento de referência",
+        "Antecipação parcial e DIFAL (aprovado)",
+        "Antecipação total (aprovado)"])
     linha = 2
     for total in totais:
         escrever_texto(resumo, linha, 1, _competencia_br(total["competencia"]))
@@ -155,6 +178,8 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_moeda(resumo, linha, 12, total["aprovado_com_reducao"])
         escrever_texto(resumo, linha, 13,
                        _data_br(total["vencimento_referencia"]))
+        escrever_moeda(resumo, linha, 14, total.get("aprovado_parcial"))
+        escrever_moeda(resumo, linha, 15, total.get("aprovado_total_st"))
         linha += 1
     resumo.column_dimensions["B"].width = 38
 
@@ -169,6 +194,7 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         ("Itens na planilha", str(len(itens))),
         ("Aviso", AVISO_HOMOLOGACAO),
         ("Redução", AVISO_REDUCAO),
+        ("Antecipação total", AVISO_TOTAL),
         ("Soma", "O total é a soma dos itens com decisão 'Calcular' de notas "
                  "aprovadas, em centavos. Item aguardando decisão não tem "
                  "valor na soma."),

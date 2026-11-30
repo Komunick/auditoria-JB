@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from ..core import antecipacao_ba as ab
 
-VERSAO_SCHEMA = 3
+VERSAO_SCHEMA = 4
 
 ESTADO_REVISAO = "em_revisao"
 ESTADO_APROVADA = "aprovada"
@@ -154,7 +154,27 @@ CREATE TABLE IF NOT EXISTS item (
   tipo_credito TEXT NOT NULL DEFAULT '',
   aliquota_credito TEXT NOT NULL DEFAULT '',
   a_recolher INTEGER,
+  modalidade TEXT NOT NULL DEFAULT '',
+  mva_informada TEXT,
+  mva_ajustar INTEGER NOT NULL DEFAULT 1,
   UNIQUE (nota_id, ordem)
+);
+
+-- Schema 4 (spec 030): MVA original por CEST e/ou prefixo de NCM, por
+-- vigencia. Nasce vazia: quem cadastra e' a equipe fiscal.
+CREATE TABLE IF NOT EXISTS mva (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ncm TEXT NOT NULL DEFAULT '',
+  cest TEXT NOT NULL DEFAULT '',
+  descricao TEXT NOT NULL DEFAULT '',
+  percentual TEXT NOT NULL,
+  vigencia_inicio TEXT NOT NULL,
+  vigencia_fim TEXT NOT NULL DEFAULT '',
+  base_legal TEXT NOT NULL,
+  criada_por_login TEXT NOT NULL,
+  criada_em TEXT NOT NULL,
+  encerrada_por_login TEXT NOT NULL DEFAULT '',
+  encerrada_em TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS evento (
@@ -192,6 +212,7 @@ CREATE INDEX IF NOT EXISTS idx_nota_estado ON nota(estado, competencia);
 CREATE INDEX IF NOT EXISTS idx_item_nota ON item(nota_id, ordem);
 CREATE INDEX IF NOT EXISTS idx_evento_nota ON evento(nota_id, id);
 CREATE INDEX IF NOT EXISTS idx_consulta_cnpj ON consulta_sefaz(cnpj, criado_em);
+CREATE INDEX IF NOT EXISTS idx_mva_busca ON mva(cest, ncm);
 """
 
 _TRIGGERS = """
@@ -226,6 +247,19 @@ CREATE TRIGGER IF NOT EXISTS trg_item_de_nota_aprovada
 BEFORE UPDATE ON item
 WHEN (SELECT estado FROM nota WHERE id = OLD.nota_id) = 'aprovada' BEGIN
   SELECT RAISE(ABORT, 'Item de nota aprovada e imutavel: reabra a nota.');
+END;
+
+-- A MVA de uma linha nunca muda: muda-se a vigencia.
+CREATE TRIGGER IF NOT EXISTS trg_mva_valor_imutavel
+BEFORE UPDATE ON mva
+WHEN NEW.percentual IS NOT OLD.percentual OR NEW.ncm IS NOT OLD.ncm
+     OR NEW.cest IS NOT OLD.cest
+     OR NEW.vigencia_inicio IS NOT OLD.vigencia_inicio BEGIN
+  SELECT RAISE(ABORT, 'MVA e imutavel: cadastre uma nova vigencia.');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_mva_sem_delete
+BEFORE DELETE ON mva BEGIN
+  SELECT RAISE(ABORT, 'MVA nao e excluida: encerre a vigencia.');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_consulta_sefaz_sem_update
@@ -275,6 +309,13 @@ class AntecipacaoStore:
         if "credenciada" not in colunas:
             conn.execute("ALTER TABLE empresa ADD COLUMN credenciada"
                          " INTEGER NOT NULL DEFAULT 0")
+        # Schema 4 (spec 030): modalidade e MVA por item.
+        colunas = {l["name"] for l in conn.execute("PRAGMA table_info(item)")}
+        for nome, tipo in (("modalidade", "TEXT NOT NULL DEFAULT ''"),
+                           ("mva_informada", "TEXT"),
+                           ("mva_ajustar", "INTEGER NOT NULL DEFAULT 1")):
+            if nome not in colunas:
+                conn.execute(f"ALTER TABLE item ADD COLUMN {nome} {tipo}")
         conn.executescript(_INDICES)
         conn.executescript(_TRIGGERS)
         conn.execute(f"PRAGMA user_version={VERSAO_SCHEMA}")
@@ -305,7 +346,7 @@ class AntecipacaoStore:
 
     def contar(self, tabela: str) -> int:
         if tabela not in {"aliquota", "configuracao", "empresa", "nota",
-                          "item", "evento", "consulta_sefaz"}:
+                          "item", "evento", "consulta_sefaz", "mva"}:
             raise ValueError(f"Tabela desconhecida: {tabela}")
         return self._conn.execute(
             f"SELECT COUNT(*) AS n FROM {tabela}").fetchone()["n"]
@@ -479,6 +520,95 @@ class AntecipacaoStore:
             "SELECT * FROM aliquota WHERE id=?", (aliquota_id,)).fetchone())
 
     # ------------------------------------------------------------------
+    # Tabela de MVA (spec 030)
+
+    def mvas(self) -> list[dict]:
+        return [dict(l) for l in self._conn.execute(
+            "SELECT * FROM mva ORDER BY cest, ncm, vigencia_inicio DESC")]
+
+    def tabela_mva(self) -> ab.TabelaMva:
+        return ab.TabelaMva(self.mvas())
+
+    def criar_mva(self, dados: dict, *, usuario_id: int = 0,
+                  usuario_login: str = "") -> int:
+        """Nova linha de MVA. A vigencia aberta do mesmo alcance termina na
+        vespera da nova; sobreposicao de outro tipo e' recusada."""
+        nova = ab.validar_mva(dados)
+        alcance = (f"cest={nova['cest'] or '-'} ncm={nova['ncm'] or '-'}")
+
+        def _criar(conn):
+            momento = agora()
+            for linha in conn.execute(
+                    "SELECT * FROM mva WHERE ncm=? AND cest=?",
+                    (nova["ncm"], nova["cest"])).fetchall():
+                inicio, fim = linha["vigencia_inicio"], linha["vigencia_fim"]
+                novo_fim = nova["vigencia_fim"]
+                sobrepoe = (inicio <= (novo_fim or "9999-12-31")
+                            and nova["vigencia_inicio"] <= (fim or "9999-12-31"))
+                if not sobrepoe:
+                    continue
+                if not fim and inicio < nova["vigencia_inicio"] and not novo_fim:
+                    vespera = (date.fromisoformat(nova["vigencia_inicio"])
+                               - timedelta(days=1)).isoformat()
+                    conn.execute(
+                        "UPDATE mva SET vigencia_fim=?, encerrada_por_login=?,"
+                        " encerrada_em=? WHERE id=?",
+                        (vespera, usuario_login, momento, linha["id"]))
+                    continue
+                raise ab.ErroAntecipacao(
+                    "VIGENCIA_SOBREPOSTA",
+                    "Já existe MVA para o mesmo alcance nesse período "
+                    f"({linha['percentual']}% desde {inicio}). Encerre a "
+                    "vigência anterior ou ajuste as datas.")
+            cur = conn.execute(
+                "INSERT INTO mva(ncm, cest, descricao, percentual,"
+                " vigencia_inicio, vigencia_fim, base_legal, criada_por_login,"
+                " criada_em) VALUES(?,?,?,?,?,?,?,?,?)",
+                (nova["ncm"], nova["cest"], nova["descricao"],
+                 nova["percentual"], nova["vigencia_inicio"],
+                 nova["vigencia_fim"], nova["base_legal"], usuario_login,
+                 momento))
+            self._evento(
+                conn, "mva_criada",
+                f"{alcance}: {nova['percentual']}% a partir de "
+                f"{nova['vigencia_inicio']} ({nova['base_legal']})",
+                usuario_id=usuario_id, usuario_login=usuario_login)
+            return cur.lastrowid
+        return self._transacao(_criar)
+
+    def encerrar_mva(self, mva_id: int, fim, *, usuario_id: int = 0,
+                     usuario_login: str = "") -> dict:
+        fim_iso = ab.data_iso(fim)
+        if not fim_iso:
+            raise ab.ErroAntecipacao(
+                "VIGENCIA_INVALIDA", "Informe a data de fim (dd/mm/aaaa).")
+
+        def _encerrar(conn):
+            linha = conn.execute("SELECT * FROM mva WHERE id=?",
+                                 (mva_id,)).fetchone()
+            if linha is None:
+                raise LookupError("MVA não encontrada.")
+            if linha["vigencia_fim"]:
+                raise ab.ErroAntecipacao(
+                    "JA_ENCERRADA", "Esta vigência já está encerrada.")
+            if fim_iso < linha["vigencia_inicio"]:
+                raise ab.ErroAntecipacao(
+                    "VIGENCIA_INVALIDA",
+                    "O fim não pode ser antes do início da vigência.")
+            conn.execute(
+                "UPDATE mva SET vigencia_fim=?, encerrada_por_login=?,"
+                " encerrada_em=? WHERE id=?",
+                (fim_iso, usuario_login, agora(), mva_id))
+            self._evento(
+                conn, "mva_encerrada",
+                f"cest={linha['cest'] or '-'} ncm={linha['ncm'] or '-'} "
+                f"{linha['percentual']}%: fim em {fim_iso}",
+                usuario_id=usuario_id, usuario_login=usuario_login)
+        self._transacao(_encerrar)
+        return dict(self._conn.execute(
+            "SELECT * FROM mva WHERE id=?", (mva_id,)).fetchone())
+
+    # ------------------------------------------------------------------
     # Empresas (destinatarias)
 
     def empresas(self) -> list[dict]:
@@ -579,6 +709,8 @@ class AntecipacaoStore:
         parametros = self._parametros(nota)
         tabela = ab.TabelaAliquotas([dict(l) for l in conn.execute(
             "SELECT * FROM aliquota")])
+        tabela_mva = ab.TabelaMva([dict(l) for l in conn.execute(
+            "SELECT * FROM mva")])
         empresa = conn.execute("SELECT regime FROM empresa WHERE cnpj=?",
                                (nota["cnpj_dest"],)).fetchone()
         regime = empresa["regime"] if empresa else ""
@@ -586,9 +718,13 @@ class AntecipacaoStore:
         for linha in conn.execute(
                 "SELECT * FROM item WHERE nota_id=? ORDER BY ordem",
                 (nota_id,)).fetchall():
-            r = ab.avaliar_item(self._entrada_item(linha), entrada_nota,
-                                parametros, tabela, linha["finalidade"],
-                                regime)
+            r = ab.avaliar_item(
+                self._entrada_item(linha), entrada_nota, parametros, tabela,
+                linha["finalidade"], regime, modalidade=linha["modalidade"],
+                tabela_mva=tabela_mva,
+                mva_informada=(Decimal(linha["mva_informada"])
+                               if linha["mva_informada"] else None),
+                mva_ajustar=bool(linha["mva_ajustar"]))
             decisao, origem = linha["decisao"], linha["decisao_origem"]
             motivo, por, em = (linha["decisao_motivo"],
                                linha["decisao_por_login"], linha["decisao_em"])
@@ -773,18 +909,32 @@ class AntecipacaoStore:
     def alterar_itens(self, nota_id: int, item_ids: list[int], *,
                       finalidade: str | None = None,
                       decisao: str | None = None, motivo: str = "",
+                      modalidade: str | None = None, mva=None,
+                      mva_ajustar: bool | None = None,
                       revision: int | None, usuario_id: int = 0,
                       usuario_login: str = "") -> dict:
-        """Aplica finalidade e/ou decisao a um ou varios itens (um grupo).
+        """Aplica finalidade, modalidade e/ou decisao a um ou varios itens.
 
         `decisao=""` devolve o item a regra automatica. Mandar CALCULAR um
-        item com excecao exige motivo; mandar EXCLUIR, sempre."""
+        item com excecao exige motivo; mandar EXCLUIR, sempre. `modalidade`
+        (spec 030) vem com a MVA do item (`mva`, vazio = a da tabela) e com
+        `mva_ajustar`; voltar a parcial limpa os dois."""
         if finalidade is not None and finalidade not in ab.FINALIDADES:
             raise ab.ErroAntecipacao("FINALIDADE_INVALIDA",
                                      "Finalidade desconhecida.")
         if decisao is not None and decisao not in (*ab.DECISOES, ""):
             raise ab.ErroAntecipacao("DECISAO_INVALIDA", "Decisão desconhecida.")
-        if finalidade is None and decisao is None:
+        if modalidade is not None and modalidade not in ab.MODALIDADES:
+            raise ab.ErroAntecipacao("MODALIDADE_INVALIDA",
+                                     "Modalidade desconhecida.")
+        if modalidade is None and (mva not in (None, "")
+                                   or mva_ajustar is not None):
+            raise ab.ErroAntecipacao(
+                "MODALIDADE_INVALIDA",
+                "Para mudar a MVA do item, informe também a modalidade.")
+        mva_item = ab.mva_do_item(mva) if modalidade == ab.MODALIDADE_TOTAL \
+            else None
+        if finalidade is None and decisao is None and modalidade is None:
             raise ab.ErroAntecipacao("NADA_A_ALTERAR", "Nada a alterar.")
         ids = sorted({int(i) for i in item_ids or ()})
         if not ids:
@@ -803,6 +953,16 @@ class AntecipacaoStore:
                 conn.execute(
                     f"UPDATE item SET finalidade=? WHERE id IN ({marcas})",
                     (finalidade, *ids))
+            if modalidade is not None:
+                total = modalidade == ab.MODALIDADE_TOTAL
+                conn.execute(
+                    f"UPDATE item SET modalidade=?, mva_informada=?,"
+                    f" mva_ajustar=? WHERE id IN ({marcas})",
+                    (modalidade,
+                     ab.texto_percentual(mva_item) if mva_item is not None
+                     else None,
+                     int(mva_ajustar is not False) if total else 1, *ids))
+            if finalidade is not None or modalidade is not None:
                 self._recalcular(conn, nota_id)
             if decisao is not None:
                 momento = agora()
@@ -839,6 +999,15 @@ class AntecipacaoStore:
             partes = []
             if finalidade is not None:
                 partes.append(f"finalidade={finalidade}")
+            if modalidade is not None:
+                texto_mva = ""
+                if modalidade == ab.MODALIDADE_TOTAL:
+                    texto_mva = (" (MVA "
+                                 + (f"{ab.texto_percentual(mva_item)}% informada"
+                                    if mva_item is not None else "da tabela")
+                                 + (", ajustada" if mva_ajustar is not False
+                                    else ", sem ajuste") + ")")
+                partes.append(f"modalidade={modalidade or 'parcial'}{texto_mva}")
             if decisao is not None:
                 partes.append(f"decisão={decisao or 'automática'}")
             limpo = " ".join(str(motivo or "").split())[:MAX_MOTIVO]
@@ -1011,7 +1180,11 @@ class AntecipacaoStore:
             "   AS em_revisao,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
             "   AND i.decisao='calcular' AND i.finalidade='revenda'"
-            "   THEN i.a_recolher END), 0) AS aprovado_revenda,"
+            "   AND i.modalidade='' THEN i.a_recolher END), 0)"
+            "   AS aprovado_revenda,"
+            " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
+            "   AND i.decisao='calcular' AND i.modalidade='total'"
+            "   THEN i.a_recolher END), 0) AS aprovado_total_st,"
             " COUNT(CASE WHEN i.decisao='' THEN 1 END) AS itens_pendentes,"
             " COUNT(CASE WHEN i.decisao='excluir' THEN 1 END) AS itens_fora"
             f" FROM nota n JOIN empresa e ON e.cnpj=n.cnpj_dest"
@@ -1024,6 +1197,9 @@ class AntecipacaoStore:
             dados["vencimento_referencia"] = ab.vencimento_de_referencia(
                 linha["competencia"], config["dia_vencimento"]).isoformat()
             dados["reducao_percentual"] = config["reducao_percentual"]
+            # Antecipacao total e' paga em DAE proprio e nao tem a reducao.
+            dados["aprovado_parcial"] = (linha["aprovado"]
+                                         - linha["aprovado_total_st"])
             # Simulacao: so para empresa do Simples Nacional credenciada na
             # SEFAZ-BA (P-04) e so sobre compras para revenda. Credenciamento
             # e' informado por pessoa; pagamento ate o dia 25 NAO e' verificado.

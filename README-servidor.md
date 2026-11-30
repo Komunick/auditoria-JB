@@ -147,9 +147,21 @@ revisar e aprovar são passos de pessoas que podem ser diferentes.
   semeada na primeira abertura do `antecipacao.db` e mantida pela tela. Linha
   de alíquota não muda de valor: cadastra-se nova vigência.
 
+- **Antecipação total (ST com MVA), spec 030.** Quem revisa escolhe a
+  modalidade de cada item: parcial ou DIFAL (o padrão) ou antecipação total.
+  Na total, a conta é a do exemplo do Fiscal: base = valor da operação ×
+  (1 + MVA), ICMS interno menos o crédito, com a MVA ajustada pelo art. 289,
+  §14, do RICMS/BA (ou sem ajuste, se a pessoa assim marcar). A **tabela de
+  MVA começa vazia** e é mantida pela tela, com `antecipacao.configurar`;
+  sem MVA na tabela nem no item, o item fica sem cálculo. O sistema não
+  classifica produto como ST sozinho. Os totais separam a antecipação total,
+  e a redução simulada de 20% não a alcança. Os códigos de receita do DAE
+  (2175 parcial, 1145 total) aparecem só como referência.
+
 O schema do `antecipacao.db` é criado sozinho na primeira abertura e migrado
 sozinho (schema 2 acrescenta o credenciamento da empresa; schema 3, a trilha
-das consultas à SEFAZ). Não há dependência nova.
+das consultas à SEFAZ; schema 4, a tabela de MVA e a modalidade do item). Não
+há dependência nova.
 
 ### Busca na SEFAZ pela chave (spec 029)
 

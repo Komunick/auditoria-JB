@@ -65,6 +65,27 @@ REGIMES = {
     "outro": "Outro regime",
 }
 
+# Modalidade do item (spec 030). Vazio = antecipacao parcial ou DIFAL, a
+# conta da spec 027. "total" = antecipacao total, ST com MVA.
+MODALIDADE_PARCIAL = ""
+MODALIDADE_TOTAL = "total"
+MODALIDADES = {
+    MODALIDADE_PARCIAL: "Antecipação parcial ou DIFAL",
+    MODALIDADE_TOTAL: "Antecipação total (ST com MVA)",
+}
+# Rotulo, na memoria, da conta da antecipacao total e das duas opcoes de MVA.
+CONTA_TOTAL = "antecipacao_total"
+MVA_AJUSTADA = "mva_ajustada"
+MVA_SEM_AJUSTE = "mva_sem_ajuste"
+# Codigo de receita do DAE, so como referencia na tela (SEFAZ-BA, pagina
+# "Codigo da Receita", consultada em 30/11/2026). O sistema nao emite DAE.
+CODIGOS_RECEITA = {
+    MODALIDADE_PARCIAL: {"codigo": "2175",
+                         "descricao": "ICMS Antecipação Parcial"},
+    MODALIDADE_TOTAL: {"codigo": "1145",
+                       "descricao": "ICMS Antecip. Tribut. Anexo 01 – RICMS"},
+}
+
 DECISAO_CALCULAR = "calcular"
 DECISAO_EXCLUIR = "excluir"
 DECISOES = {
@@ -118,6 +139,10 @@ P_CREDITO_CALCULADO = "CREDITO_CALCULADO"
 P_FORNECEDOR_SIMPLES = "FORNECEDOR_SIMPLES"
 P_METODO_REGIME = "METODO_DIFERENTE_DO_CONFIRMADO"
 P_DISPENSA_ATIVO = "DISPENSA_ATIVO_ME_EPP"
+P_SEM_MVA = "SEM_MVA"
+P_ST_NA_NOTA = "ST_INDICADA_NA_NOTA"
+P_NA_TABELA_MVA = "PRODUTO_NA_TABELA_DE_MVA"
+P_MVA_INFORMADA = "MVA_INFORMADA_NO_ITEM"
 
 # Pendencias que tiram o item do calculo sem pedir decisao: a regra ja foi
 # dada pelo Fiscal. Quem revisa pode mandar calcular, com motivo.
@@ -433,8 +458,147 @@ class TabelaAliquotas:
         return max(candidatas, key=lambda l: l["vigencia_inicio"])
 
 
+def validar_mva(dados: dict) -> dict:
+    """Confere uma linha nova da tabela de MVA (spec 030). O alcance e' por
+    CEST, por prefixo de NCM ou pelos dois; o percentual e' a MVA original."""
+    ncm = so_digitos(dados.get("ncm"))
+    cest = so_digitos(dados.get("cest"))
+    if len(ncm) not in (0, 2, 4, 5, 6, 7, 8):
+        raise ErroAntecipacao(
+            "NCM_INVALIDO", "NCM da MVA: prefixo de 2 a 8 dígitos, ou vazio "
+                            "quando o alcance é só o CEST.")
+    if len(cest) not in (0, 7):
+        raise ErroAntecipacao("CEST_INVALIDO", "O CEST tem 7 dígitos.")
+    if not ncm and not cest:
+        raise ErroAntecipacao(
+            "ALCANCE_OBRIGATORIO", "Informe o NCM, o CEST ou os dois.")
+    percentual = para_decimal(dados.get("percentual"))
+    if percentual is None or not Decimal("0") < percentual <= Decimal("1000"):
+        raise ErroAntecipacao(
+            "PERCENTUAL_INVALIDO", "Informe a MVA em percentual (ex.: 40).")
+    inicio = _data_iso(dados.get("vigencia_inicio"))
+    if not inicio:
+        raise ErroAntecipacao(
+            "VIGENCIA_INVALIDA", "Informe o início da vigência (dd/mm/aaaa).")
+    fim_bruto = str(dados.get("vigencia_fim") or "").strip()
+    fim = _data_iso(fim_bruto) if fim_bruto else ""
+    if fim_bruto and not fim:
+        raise ErroAntecipacao("VIGENCIA_INVALIDA", "Fim da vigência inválido.")
+    if fim and fim < inicio:
+        raise ErroAntecipacao(
+            "VIGENCIA_INVALIDA", "O fim da vigência não pode ser antes do início.")
+    base_legal = str(dados.get("base_legal") or "").strip()[:300]
+    if not base_legal:
+        raise ErroAntecipacao(
+            "BASE_LEGAL_OBRIGATORIA",
+            "Informe a base legal: cada MVA guarda de onde veio.")
+    return {"ncm": ncm, "cest": cest,
+            "descricao": " ".join(str(dados.get("descricao") or "").split())[:200],
+            "percentual": texto_percentual(percentual),
+            "vigencia_inicio": inicio, "vigencia_fim": fim,
+            "base_legal": base_legal}
+
+
+def mva_do_item(texto) -> Decimal | None:
+    """MVA digitada no item. Vazio = None (usa a tabela); invalida levanta."""
+    if texto is None or str(texto).strip() == "":
+        return None
+    valor = para_decimal(texto)
+    if valor is None or not Decimal("0") < valor <= Decimal("1000"):
+        raise ErroAntecipacao(
+            "MVA_INVALIDA", "Informe a MVA em percentual (ex.: 40).")
+    return valor
+
+
+class TabelaMva:
+    """MVA vigente de um produto numa data (spec 030). Recebe as linhas do
+    banco. Prioridade: CEST igual; depois o prefixo de NCM mais longo; entre
+    iguais, a vigencia mais recente."""
+
+    def __init__(self, linhas: list[dict]):
+        self._linhas = [dict(linha) for linha in linhas]
+
+    def buscar(self, ncm: str, cest: str, quando: date) -> dict | None:
+        ncm, cest = so_digitos(ncm), so_digitos(cest)
+        dia = quando.isoformat()
+        candidatas = []
+        for linha in self._linhas:
+            if not (linha["vigencia_inicio"] <= dia
+                    and (not linha.get("vigencia_fim")
+                         or dia <= linha["vigencia_fim"])):
+                continue
+            l_ncm, l_cest = linha.get("ncm") or "", linha.get("cest") or ""
+            if l_cest and l_cest != cest:
+                continue
+            if l_ncm and not (ncm and ncm.startswith(l_ncm)):
+                continue
+            candidatas.append(linha)
+        if not candidatas:
+            return None
+        return max(candidatas, key=lambda l: (bool(l.get("cest")),
+                                              len(l.get("ncm") or ""),
+                                              l["vigencia_inicio"]))
+
+
 # ----------------------------------------------------------------------
 # Formulas
+
+@dataclass(frozen=True)
+class CalculoTotal:
+    """Antecipacao total: ST com margem de valor agregado (spec 030)."""
+    valor_operacao: Decimal
+    credito: Decimal
+    aliquota_interna: Decimal      # percentual (20.5)
+    mva_original: Decimal          # percentual (40)
+    mva_ajustada: Decimal | None   # percentual, duas casas; None sem ajuste
+    mva_aplicada: Decimal          # percentual, duas casas (so para mostrar)
+    base_calculo: Decimal
+    icms_interno: Decimal
+    a_recolher: Decimal
+
+
+def mva_ajustada(mva_original: Decimal, aliquota_interestadual: Decimal,
+                 aliquota_interna: Decimal) -> Decimal:
+    """RICMS/BA, art. 289, par. 14: MVA ajustada = (1 + MVA original) x
+    (1 - ALQ inter) / (1 - ALQ intra) - 1. Em percentual, SEM arredondar."""
+    divisor = Decimal(1) - aliquota_interna / CEM
+    if divisor <= 0:
+        raise ErroAntecipacao(
+            "ALIQUOTA_INVALIDA", "Alíquota interna inválida para o ajuste da MVA.")
+    fator = ((Decimal(1) + mva_original / CEM)
+             * (Decimal(1) - aliquota_interestadual / CEM) / divisor)
+    return (fator - Decimal(1)) * CEM
+
+
+def calcular_total(valor_operacao: Decimal, credito: Decimal,
+                   aliquota_interna: Decimal, mva_original: Decimal, *,
+                   aliquota_interestadual: Decimal | None = None,
+                   ajustar: bool = True) -> CalculoTotal:
+    """Base = valor da operacao x (1 + MVA); ICMS interno = base x aliquota
+    interna; a recolher = ICMS interno - credito (exemplo do Fiscal, resposta
+    a P-09). Precisao intermediaria preservada: a MVA ajustada entra na base
+    sem arredondar; so o que e' mostrado tem duas casas."""
+    if mva_original <= 0:
+        raise ErroAntecipacao("MVA_INVALIDA", "A MVA precisa ser maior que zero.")
+    ajustada = None
+    aplicada = mva_original
+    if ajustar:
+        if aliquota_interestadual is None:
+            raise ErroAntecipacao(
+                P_SEM_ALIQUOTA_INTERESTADUAL,
+                "Falta a alíquota interestadual para ajustar a MVA.")
+        ajustada = mva_ajustada(mva_original, aliquota_interestadual,
+                                aliquota_interna)
+        aplicada = ajustada
+    base = valor_operacao * (Decimal(1) + aplicada / CEM)
+    interno = base * aliquota_interna / CEM
+    return CalculoTotal(
+        arredondar(valor_operacao), arredondar(credito), aliquota_interna,
+        mva_original,
+        arredondar(ajustada) if ajustada is not None else None,
+        arredondar(aplicada), arredondar(base), arredondar(interno),
+        arredondar(interno - credito))
+
 
 @dataclass(frozen=True)
 class Calculo:
@@ -624,14 +788,22 @@ def valor_da_operacao(item: ItemEntrada, componentes: dict) -> tuple[Decimal | N
 
 def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
                  tabela: TabelaAliquotas, finalidade: str = "",
-                 regime: str = "") -> dict:
+                 regime: str = "", *, modalidade: str = MODALIDADE_PARCIAL,
+                 tabela_mva: TabelaMva | None = None,
+                 mva_informada: Decimal | None = None,
+                 mva_ajustar: bool = True) -> dict:
     """Memoria de calculo e pendencias de um item.
 
     `regime` e' o da empresa destinataria, informado por uma pessoa ("" quando
-    ainda nao foi). Devolve {"pendencias": [...], "memoria": {...},
+    ainda nao foi). `modalidade`, `mva_informada` e `mva_ajustar` sao escolhas
+    de quem revisa (spec 030); o sistema nao classifica o item sozinho.
+    Devolve {"pendencias": [...], "memoria": {...},
     "a_recolher": Decimal|None, "aliquota_credito": str|None}. `a_recolher`
     e' None quando nao ha como calcular — nunca zero no lugar do
     desconhecido."""
+    if modalidade not in MODALIDADES:
+        raise ErroAntecipacao("MODALIDADE_INVALIDA", "Modalidade desconhecida.")
+    total = modalidade == MODALIDADE_TOTAL
     pendencias: list[dict] = []
     quando = nota.dt_emissao
 
@@ -641,7 +813,9 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
             P_DISPENSA_ATIVO, AVISO,
             "Ativo imobilizado de ME ou EPP: dispensa do DIFAL (RICMS/BA, "
             "art. 272, I, \"a\", 2). Fica fora do cálculo."))
-    if regime == REGIME_SIMPLES and parametros.metodo != METODO_DO_SIMPLES:
+    if total:
+        pass        # o metodo da nota e' do DIFAL; nao vale para a ST com MVA
+    elif regime == REGIME_SIMPLES and parametros.metodo != METODO_DO_SIMPLES:
         pendencias.append(_pendencia(
             P_METODO_REGIME, AVISO,
             "Para empresa do Simples Nacional o Fiscal confirmou a diferença "
@@ -678,11 +852,17 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
     # Enquadramento: o que tira o item da conta automatica.
     cst = item.cst
     if cst in _CST_ST or item.v_st > 0 or item.v_bc_st > 0:
-        pendencias.append(_pendencia(
-            P_ICMS_ST, DECISAO,
-            "Indício de ICMS-ST ou antecipação total (CST/CSOSN "
-            f"{cst or '?'} ou ST destacada): esta fórmula não se aplica "
-            "sem conferência."))
+        if total:
+            pendencias.append(_pendencia(
+                P_ST_NA_NOTA, DECISAO,
+                f"A nota já indica ICMS-ST (CST/CSOSN {cst or '?'} ou ST "
+                "destacada): confira se ainda há antecipação a recolher."))
+        else:
+            pendencias.append(_pendencia(
+                P_ICMS_ST, DECISAO,
+                "Indício de ICMS-ST ou antecipação total (CST/CSOSN "
+                f"{cst or '?'} ou ST destacada): esta fórmula não se aplica "
+                "sem conferência. Se for o caso, mude a modalidade do item."))
     if cst in _CST_ISENTO:
         pendencias.append(_pendencia(
             P_ISENTO, DECISAO,
@@ -776,15 +956,59 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
     # ou a presumida, conforme o caso (resposta da P-01).
     aliq_inter_conta = aliq_credito if aliq_credito is not None else (
         aliq_referencia if credito is not None else None)
-    if (parametros.metodo == METODO_DIFERENCA_ALIQUOTAS and credito is not None
-            and aliq_inter_conta is None):
+    if (not total and parametros.metodo == METODO_DIFERENCA_ALIQUOTAS
+            and credito is not None and aliq_inter_conta is None):
         pendencias.append(_pendencia(
             P_SEM_ALIQUOTA_INTERESTADUAL, IMPEDE,
             "A nota não traz a alíquota do ICMS destacado e não há alíquota "
             f"interestadual cadastrada para a origem {nota.uf_origem or '?'}."))
 
+    # ------------------------------------------------------------------
+    # MVA (spec 030): a do item, senao a da tabela; sem MVA nao ha conta.
+    linha_mva = (tabela_mva.buscar(item.ncm, item.cest, quando)
+                 if tabela_mva is not None and quando else None)
+    mva: Decimal | None = None
+    mva_origem = None
+    if total:
+        if mva_informada is not None:
+            mva, mva_origem = mva_informada, "informada"
+            pendencias.append(_pendencia(
+                P_MVA_INFORMADA, AVISO,
+                f"MVA de {texto_percentual(mva_informada)}% informada no item "
+                "por quem revisou, não vinda da tabela."))
+        elif linha_mva is not None:
+            mva, mva_origem = Decimal(linha_mva["percentual"]), "tabela"
+        else:
+            pendencias.append(_pendencia(
+                P_SEM_MVA, IMPEDE,
+                "Não há MVA cadastrada para este produto (NCM "
+                f"{so_digitos(item.ncm) or '?'}"
+                + (f", CEST {so_digitos(item.cest)}" if so_digitos(item.cest) else "")
+                + ") na data da nota. Cadastre na tabela de MVA ou informe "
+                  "a MVA do item."))
+        if mva is not None and mva_ajustar and credito is not None \
+                and aliq_inter_conta is None:
+            pendencias.append(_pendencia(
+                P_SEM_ALIQUOTA_INTERESTADUAL, IMPEDE,
+                "Falta a alíquota interestadual para ajustar a MVA: a nota não "
+                "traz a alíquota do ICMS destacado e não há alíquota cadastrada "
+                f"para a origem {nota.uf_origem or '?'}."))
+    elif linha_mva is not None:
+        pendencias.append(_pendencia(
+            P_NA_TABELA_MVA, AVISO,
+            "Este produto está na tabela de MVA "
+            f"({texto_percentual(Decimal(linha_mva['percentual']))}%): confira "
+            "se a modalidade é antecipação total."))
+
     memoria: dict = {
-        "metodo": parametros.metodo,
+        "modalidade": modalidade,
+        "mva_original": texto_percentual(mva),
+        "mva_ajustada": None, "mva_aplicada": None,
+        "mva_ajuste": bool(mva_ajustar) if total else None,
+        "mva_origem": mva_origem,
+        "mva_base_legal": (linha_mva or {}).get("base_legal")
+        if mva_origem == "tabela" else None,
+        "metodo": CONTA_TOTAL if total else parametros.metodo,
         "componentes": {nome: _txt(v) for nome, v in parcelas.items()},
         "valor_operacao": _txt(arredondar(valor)) if valor is not None else None,
         "tipo_credito": tipo_credito,
@@ -805,8 +1029,41 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
             return None
         return calcular(valor, credito, aliq_interna, metodo, aliq_inter_conta)
 
+    def _conta_total(ajustar: bool) -> CalculoTotal | None:
+        if ajustar and aliq_inter_conta is None:
+            return None
+        return calcular_total(valor, credito, aliq_interna, mva,
+                              aliquota_interestadual=aliq_inter_conta,
+                              ajustar=ajustar)
+
     a_recolher: Decimal | None = None
-    if valor is not None and credito is not None and aliq_interna is not None:
+    if total:
+        if valor is not None and valor <= 0:
+            pendencias.append(_pendencia(
+                P_VALOR_NEGATIVO, IMPEDE,
+                "O valor da operação do item é zero ou negativo."))
+        elif (valor is not None and credito is not None
+              and aliq_interna is not None and mva is not None):
+            conta_st = _conta_total(bool(mva_ajustar))
+            if conta_st is not None:
+                a_recolher = conta_st.a_recolher
+                outra = _conta_total(not mva_ajustar)
+                memoria.update({
+                    "mva_ajustada": _txt(conta_st.mva_ajustada),
+                    "mva_aplicada": _txt(conta_st.mva_aplicada),
+                    "base_calculo": _txt(conta_st.base_calculo),
+                    "icms_interno": _txt(conta_st.icms_interno),
+                    "a_recolher": _txt(conta_st.a_recolher),
+                    "comparativos": [{
+                        "metodo": MVA_SEM_AJUSTE if mva_ajustar else MVA_AJUSTADA,
+                        "a_recolher": _txt(outra.a_recolher) if outra else None}],
+                })
+                if conta_st.a_recolher < 0:
+                    pendencias.append(_pendencia(
+                        P_VALOR_NEGATIVO, IMPEDE,
+                        "O resultado é negativo (crédito maior que o ICMS "
+                        "interno): não entra na soma."))
+    elif valor is not None and credito is not None and aliq_interna is not None:
         conta = _conta(parametros.metodo) if valor > 0 else None
         if valor <= 0:
             pendencias.append(_pendencia(

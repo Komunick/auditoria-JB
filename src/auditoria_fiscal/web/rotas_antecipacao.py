@@ -156,6 +156,10 @@ def _item_json(item: dict) -> dict:
         "origem_mercadoria": item["origem_mercadoria"],
         "finalidade": item["finalidade"],
         "finalidade_rotulo": ab.FINALIDADES.get(item["finalidade"], "A definir"),
+        "modalidade": item["modalidade"],
+        "modalidade_rotulo": ab.MODALIDADES.get(item["modalidade"], ""),
+        "mva_informada": item["mva_informada"],
+        "mva_ajustar": bool(item["mva_ajustar"]),
         "decisao": item["decisao"],
         "decisao_rotulo": ab.DECISOES.get(item["decisao"], "Aguardando decisão"),
         "decisao_origem": item["decisao_origem"],
@@ -189,6 +193,17 @@ def _detalhe_json(dados: dict) -> dict:
     return corpo
 
 
+def _mva_json(linha: dict) -> dict:
+    return {"id": linha["id"], "ncm": linha["ncm"], "cest": linha["cest"],
+            "descricao": linha["descricao"], "percentual": linha["percentual"],
+            "vigencia_inicio": linha["vigencia_inicio"],
+            "vigencia_fim": linha["vigencia_fim"],
+            "base_legal": linha["base_legal"],
+            "criada_por": linha["criada_por_login"],
+            "criada_em": linha["criada_em"],
+            "encerrada_por": linha["encerrada_por_login"]}
+
+
 def _aliquota_json(linha: dict) -> dict:
     return {
         "id": linha["id"], "tipo": linha["tipo"], "uf": linha["uf"],
@@ -212,6 +227,10 @@ def catalogo(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
         "finalidades": _rotulos(ab.FINALIDADES),
         "regimes": _rotulos(ab.REGIMES),
         "decisoes": _rotulos(ab.DECISOES),
+        "modalidades": _rotulos(ab.MODALIDADES),
+        "codigos_receita": [
+            {"modalidade": chave, "rotulo": ab.MODALIDADES[chave], **dados}
+            for chave, dados in ab.CODIGOS_RECEITA.items()],
         "estados": _rotulos(ESTADOS),
         "componentes": _rotulos(ab.ROTULO_COMPONENTE),
         "ufs_origem": sorted(ab.UFS_7 + ab.UFS_12),
@@ -265,6 +284,8 @@ def resumo(cnpj: str = "", competencia: str = "",
         "aprovadas": l["aprovadas"],
         "itens_pendentes": l["itens_pendentes"], "itens_fora": l["itens_fora"],
         "aprovado": dinheiro(l["aprovado"]),
+        "aprovado_parcial": dinheiro(l["aprovado_parcial"]),
+        "aprovado_total_st": dinheiro(l["aprovado_total_st"]),
         "em_revisao": dinheiro(l["em_revisao"]),
         "reducao_percentual": l["reducao_percentual"],
         "reducao_simulada": dinheiro(l["reducao_simulada"]),
@@ -278,6 +299,12 @@ def listar_aliquotas(usuario: Usuario = Depends(
         exigir_aba("antecipacao"))) -> dict:
     return {"itens": [_aliquota_json(l)
                       for l in _executar(lambda s: s.aliquotas())]}
+
+
+@router.get("/mva")
+def listar_mva(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
+    """Tabela de MVA (spec 030): margem de valor agregado por CEST ou NCM."""
+    return {"itens": [_mva_json(l) for l in _executar(lambda s: s.mvas())]}
 
 
 @router.get("/eventos")
@@ -660,6 +687,10 @@ class ItensEntrada(BaseModel):
     finalidade: str | None = None
     decisao: str | None = None
     motivo: str = ""
+    # Spec 030: modalidade do item e a MVA que vale para ele.
+    modalidade: str | None = None
+    mva: str | None = None
+    mva_ajustar: bool | None = None
 
 
 class RevisionEntrada(BaseModel):
@@ -698,6 +729,8 @@ def alterar_itens(nota_id: int, entrada: ItensEntrada, request: Request,
         lambda s: s.alterar_itens(
             nota_id, entrada.item_ids, finalidade=entrada.finalidade,
             decisao=entrada.decisao, motivo=entrada.motivo,
+            modalidade=entrada.modalidade, mva=entrada.mva,
+            mva_ajustar=entrada.mva_ajustar,
             revision=entrada.revision, **_quem(usuario)),
         request, f"nota {nota_id}: {len(entrada.item_ids)} item(ns)")
     return _detalhe_json(dados)
@@ -771,6 +804,16 @@ class EncerrarEntrada(BaseModel):
     vigencia_fim: str
 
 
+class MvaEntrada(BaseModel):
+    ncm: str = ""
+    cest: str = ""
+    descricao: str = ""
+    percentual: str
+    vigencia_inicio: str
+    vigencia_fim: str = ""
+    base_legal: str = ""
+
+
 class ConfiguracaoEntrada(BaseModel):
     metodo_padrao: str | None = None
     componentes: dict[str, bool] | None = None
@@ -798,6 +841,27 @@ def encerrar_aliquota(aliquota_id: int, entrada: EncerrarEntrada,
                                       **_quem(usuario)),
         request, f"alíquota {aliquota_id}: encerrada")
     return _aliquota_json(linha)
+
+
+@router.post("/mva")
+def criar_mva(entrada: MvaEntrada, request: Request,
+              usuario: Usuario = Depends(
+                  acesso("antecipacao.configurar"))) -> dict:
+    novo_id = _executar(
+        lambda s: s.criar_mva(entrada.model_dump(), **_quem(usuario)),
+        request, f"MVA ncm={entrada.ncm or '-'} cest={entrada.cest or '-'}")
+    return {"id": novo_id}
+
+
+@router.post("/mva/{mva_id}/encerrar")
+def encerrar_mva(mva_id: int, entrada: EncerrarEntrada, request: Request,
+                 usuario: Usuario = Depends(
+                     acesso("antecipacao.configurar"))) -> dict:
+    linha = _executar(
+        lambda s: s.encerrar_mva(mva_id, entrada.vigencia_fim,
+                                 **_quem(usuario)),
+        request, f"MVA {mva_id}: encerrada")
+    return _mva_json(linha)
 
 
 @router.put("/configuracao")

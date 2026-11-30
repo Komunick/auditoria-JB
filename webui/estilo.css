@@ -1335,8 +1335,8 @@ label.permissao input { margin-top: 3px; }
 .conc-bloco table.ant-itens td.conc-num { white-space: nowrap; }
 .conc-bloco table.ant-itens th { white-space: normal; }
 .conc-bloco table.ant-itens td.conc-num .dica { white-space: normal; }
-.ant-itens .ant-produto { min-width: 190px; }
-.ant-itens .ant-situacao { min-width: 200px; }
+.ant-itens .ant-produto { min-width: 175px; }
+.ant-itens .ant-situacao { min-width: 180px; }
 .ant-itens .dica { margin: 2px 0 0; }
 /* Titulos internos com respiro (o .conc-bloco h3 zera a margem de cima);
    texto corrido das pendencias e botoes de tabela na fonte da interface,
