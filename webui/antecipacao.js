@@ -141,6 +141,7 @@ Abas.registrar("antecipacao", (container) => {
         <p class="dica">Só nota <b>aprovada</b> entra no valor a recolher. O que
            ainda está em revisão aparece à parte e não está liberado.
            <span id="ant-aviso-reducao"></span></p>
+        <p class="dica" id="ant-codigos-receita"></p>
         <div class="linha-form">
           <label>Empresa
             <select id="ant-t-empresa"><option value="">Todas</option></select>
@@ -156,6 +157,7 @@ Abas.registrar("antecipacao", (container) => {
           <thead><tr>
             <th>Competência</th><th>Empresa</th><th>Regime</th><th>Notas</th>
             <th class="conc-num">A recolher (aprovado)</th>
+            <th class="conc-num" title="Antecipação total (ST com MVA), já incluída no valor aprovado">Antecipação total</th>
             <th class="conc-num">Em revisão</th>
             <th class="conc-num">Redução simulada</th>
             <th class="conc-num">Com redução</th>
@@ -244,7 +246,41 @@ Abas.registrar("antecipacao", (container) => {
             <button id="ant-a-criar" class="botao-primario" type="button">Cadastrar</button>
           </div>
           <p id="ant-a-status" class="status"></p>
+          <h3 class="pat-titulo">Nova MVA (antecipação total)</h3>
+          <p class="dica">MVA <b>original</b> do produto, por CEST, por prefixo
+             de NCM ou pelos dois. A tabela começa vazia: quem cadastra é a
+             equipe fiscal. O valor de uma linha nunca é alterado; a nova
+             vigência encerra a anterior.</p>
+          <div class="linha-form">
+            <label>NCM (prefixo)
+              <input id="ant-m-ncm" type="text" maxlength="10" size="10">
+            </label>
+            <label>CEST
+              <input id="ant-m-cest" type="text" maxlength="9" size="9">
+            </label>
+            <label>Descrição
+              <input id="ant-m-descricao" type="text" maxlength="200" size="26">
+            </label>
+            <label>MVA original (%)
+              <input id="ant-m-percentual" type="text" size="6" placeholder="40">
+            </label>
+            <label>Vigência a partir de
+              <input id="ant-m-inicio" type="date">
+            </label>
+            <label>Base legal
+              <input id="ant-m-base" type="text" size="30" placeholder="Anexo 1 do RICMS/BA, item…">
+            </label>
+            <button id="ant-m-criar" class="botao-primario" type="button">Cadastrar MVA</button>
+          </div>
+          <p id="ant-m-status" class="status"></p>
         </div>
+        <h3 class="pat-titulo">Tabela de MVA</h3>
+        <div class="rolagem"><table id="ant-mva">
+          <thead><tr><th>CEST</th><th>NCM</th><th>Descrição</th>
+            <th class="conc-num">MVA original</th><th>Vigência</th>
+            <th>Base legal</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table></div>
         <h3 class="pat-titulo">Tabela de alíquotas</h3>
         <div class="rolagem"><table id="ant-aliquotas">
           <thead><tr><th>Tipo</th><th>UF</th><th>NCM</th>
@@ -429,7 +465,12 @@ Abas.registrar("antecipacao", (container) => {
   function linhaMemoria(item) {
     const m = item.memoria;
     const rotuloMetodo = (chave) => ({ diferenca_aliquotas: "dif. de alíquotas",
-      por_dentro: "por dentro", diferenca_simples: "dif. simples" })[chave] || chave;
+      por_dentro: "por dentro", diferenca_simples: "dif. simples",
+      mva_ajustada: "MVA ajustada", mva_sem_ajuste: "MVA sem ajuste" })[chave] || chave;
+    const total = item.modalidade === "total";
+    const mva = total ? `<div class="dica"><span class="ant-comp">MVA ${m.mva_original ? pct(m.mva_original) : "não cadastrada"}</span>`
+      + `${m.mva_ajustada ? `<br><span class="ant-comp">ajustada ${pct(m.mva_ajustada)}</span>` : ""}`
+      + `${m.mva_origem ? `<br>${m.mva_origem === "tabela" ? "da tabela" : "informada no item"}` : ""}</div>` : "";
     const outro = (m.comparativos || []).length
       ? m.comparativos.map((c) => `<span class="ant-comp">${esc(rotuloMetodo(c.metodo))}:</span> <span class="ant-comp">${reais(c.a_recolher)}</span>`).join("<br>")
       : "—";
@@ -446,13 +487,14 @@ Abas.registrar("antecipacao", (container) => {
         <td>${esc(item.num_item)}</td>
         <td class="ant-produto">${esc(item.descricao)}
           <div class="dica">NCM ${esc(item.ncm)} · CFOP ${esc(item.cfop)} · CST ${esc(item.cst)} · origem ${esc(item.origem_mercadoria)}</div>
-          <div class="dica ${item.finalidade ? "" : "conc-alerta"}">${esc(item.finalidade_rotulo)}</div></td>
+          <div class="dica ${item.finalidade ? "" : "conc-alerta"}">${esc(item.finalidade_rotulo)}</div>
+          ${total ? `<div class="dica"><b>${esc(item.modalidade_rotulo)}</b></div>` : ""}</td>
         <td class="conc-num">${reais(m.valor_operacao)}</td>
         <td class="conc-num">${reais(m.credito)}<div class="dica">${esc(item.tipo_credito === "calculado" ? "calculado" : item.tipo_credito === "destacado" ? "destacado" : "sem crédito")}${item.aliquota_credito ? ` · ${pct(item.aliquota_credito)}` : ""}</div></td>
-        <td class="conc-num">${reais(m.base_calculo)}<div class="dica">interna ${pct(m.aliquota_interna)}${m.divisor ? `<br>÷ ${esc(String(m.divisor).replace(".", ","))}` : ""}</div></td>
+        <td class="conc-num">${reais(m.base_calculo)}<div class="dica">interna ${pct(m.aliquota_interna)}${m.divisor ? `<br>÷ ${esc(String(m.divisor).replace(".", ","))}` : ""}</div>${mva}</td>
         <td class="conc-num">${reais(m.icms_interno)}</td>
         <td class="conc-num">${item.decisao === "calcular" ? `<b>${reais(m.a_recolher)}</b>`
-          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}${m.aliquota_aplicada ? `<div class="dica"><span class="ant-comp">base × ${pct(m.aliquota_aplicada)}</span></div>` : ""}<div class="dica" title="Quanto daria pelos outros métodos de cálculo">outros métodos:<br>${outro}</div></td>
+          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}${m.aliquota_aplicada ? `<div class="dica"><span class="ant-comp">base × ${pct(m.aliquota_aplicada)}</span></div>` : ""}<div class="dica" title="Quanto daria pela outra conta">${total ? "outra opção" : "outros métodos"}:<br>${outro}</div></td>
         <td class="ant-situacao">${decisao}${pendencias}</td>
       </tr>`;
   }
@@ -523,6 +565,20 @@ Abas.registrar("antecipacao", (container) => {
           <label>Finalidade
             <select id="ant-l-finalidade"></select>
           </label>
+          <label title="Antecipação total = ST com margem de valor agregado (MVA)">Modalidade
+            <select id="ant-l-modalidade">
+              <option value="nao">Não mudar</option>
+              <option value="">Antecipação parcial ou DIFAL</option>
+              <option value="total">Antecipação total (ST com MVA)</option>
+            </select>
+          </label>
+          <label class="ant-so-total oculto" title="Deixe vazio para usar a MVA da tabela">MVA do item (%)
+            <input id="ant-l-mva" type="text" size="6" placeholder="da tabela">
+          </label>
+          <label class="pat-checkbox ant-so-total oculto" title="RICMS/BA, art. 289, §14. Desmarque se a MVA informada já veio ajustada.">
+            <span>Ajustar a MVA</span>
+            <input id="ant-l-mva-ajustar" type="checkbox" checked>
+          </label>
           <label>Decisão
             <select id="ant-l-decisao">
               <option value="">Não mudar</option>
@@ -576,6 +632,9 @@ Abas.registrar("antecipacao", (container) => {
     opcoes($("ant-n-regime"), catalogo.regimes, { vazio: "Não informado" });
     $("ant-n-regime").value = nota.regime;
     opcoes($("ant-l-finalidade"), catalogo.finalidades, { vazio: "Não mudar" });
+    $("ant-l-modalidade").addEventListener("change", () =>
+      caixa.querySelectorAll(".ant-so-total").forEach((el) =>
+        el.classList.toggle("oculto", $("ant-l-modalidade").value !== "total")));
 
     const marcas = () => [...caixa.querySelectorAll(".ant-marca")];
     if (!editavel) marcas().forEach((m) => { m.disabled = true; });
@@ -620,11 +679,21 @@ Abas.registrar("antecipacao", (container) => {
       const ids = marcas().filter((m) => m.checked).map((m) => Number(m.value));
       const finalidade = $("ant-l-finalidade").value;
       const decisao = $("ant-l-decisao").value;
+      const modalidade = $("ant-l-modalidade").value;
       if (!ids.length) { status("ant-l-status", "Selecione ao menos um item.", "erro"); return; }
-      if (!finalidade && !decisao) { status("ant-l-status", "Escolha a finalidade ou a decisão.", "erro"); return; }
+      if (!finalidade && !decisao && modalidade === "nao") {
+        status("ant-l-status", "Escolha a finalidade, a modalidade ou a decisão.", "erro"); return;
+      }
       const corpo = { revision: nota.revision, item_ids: ids,
                       motivo: $("ant-l-motivo").value };
       if (finalidade) corpo.finalidade = finalidade;
+      if (modalidade !== "nao") {
+        corpo.modalidade = modalidade;
+        if (modalidade === "total") {
+          corpo.mva = $("ant-l-mva").value.trim();
+          corpo.mva_ajustar = $("ant-l-mva-ajustar").checked;
+        }
+      }
       if (decisao) corpo.decisao = decisao === "auto" ? "" : decisao;
       refazer(() => api(`/api/antecipacao/notas/${nota.id}/itens`,
         { method: "PUT", json: corpo }), "ant-l-status");
@@ -804,11 +873,13 @@ Abas.registrar("antecipacao", (container) => {
         <td class="${l.regime ? "" : "conc-alerta"}">${esc(l.regime_rotulo)}${l.credenciada ? `<div class="dica">credenciada na SEFAZ-BA</div>` : ""}</td>
         <td>${l.aprovadas} de ${l.notas} aprovada(s)${l.itens_pendentes
           ? `<div class="conc-alerta">${l.itens_pendentes} item(ns) aguardando</div>` : ""}</td>
-        <td class="conc-num"><b>${esc(dinheiro(l.aprovado))}</b></td>
+        <td class="conc-num"><b>${esc(dinheiro(l.aprovado))}</b>${l.aprovado_total_st && l.aprovado_total_st.centavos
+          ? `<div class="dica">parcial e DIFAL ${esc(dinheiro(l.aprovado_parcial))}</div>` : ""}</td>
+        <td class="conc-num">${l.aprovado_total_st && l.aprovado_total_st.centavos ? esc(dinheiro(l.aprovado_total_st)) : "—"}</td>
         <td class="conc-num">${esc(dinheiro(l.em_revisao))}</td>
         <td class="conc-num">${l.reducao_simulada ? `${esc(l.reducao_simulada.texto)}<div class="dica">${pct(l.reducao_percentual)}</div>` : "—"}</td>
         <td class="conc-num">${esc(dinheiro(l.aprovado_com_reducao))}</td>
-      </tr>`).join("") || `<tr><td colspan="8">Nenhuma nota no filtro.</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="9">Nenhuma nota no filtro.</td></tr>`;
   }
   $("ant-t-atualizar").addEventListener("click", carregarTotais);
   $("ant-t-empresa").addEventListener("change", carregarTotais);
@@ -871,11 +942,24 @@ Abas.registrar("antecipacao", (container) => {
   // Alíquotas e parâmetros
 
   async function carregarTabela() {
-    let aliquotas, eventos;
+    let aliquotas, eventos, mvas;
     try {
-      [aliquotas, eventos] = await Promise.all([
-        api("/api/antecipacao/aliquotas"), api("/api/antecipacao/eventos")]);
+      [aliquotas, eventos, mvas] = await Promise.all([
+        api("/api/antecipacao/aliquotas"), api("/api/antecipacao/eventos"),
+        api("/api/antecipacao/mva")]);
     } catch (erro) { status("ant-status", erro.message, "erro"); return; }
+    $("ant-mva").querySelector("tbody").innerHTML = mvas.itens.map((l) => `
+      <tr>
+        <td>${esc(l.cest || "—")}</td><td>${esc(l.ncm || "—")}</td>
+        <td class="ant-chave-situacao">${esc(l.descricao)}</td>
+        <td class="conc-num">${pct(l.percentual)}</td>
+        <td>${esc(dataBr(l.vigencia_inicio))} ${l.vigencia_fim
+          ? `a ${esc(dataBr(l.vigencia_fim))}` : `<span class="conc-ok">em vigor</span>`}</td>
+        <td>${esc(l.base_legal)}</td>
+        <td>${pode.configurar && !l.vigencia_fim
+          ? `<button type="button" data-encerrar-mva="${l.id}">Encerrar</button>` : ""}</td>
+      </tr>`).join("")
+      || `<tr><td colspan="7">Nenhuma MVA cadastrada. Sem MVA, o item em antecipação total fica sem cálculo.</td></tr>`;
     $("ant-aliquotas").querySelector("tbody").innerHTML = aliquotas.itens.map((l) => `
       <tr>
         <td>${l.tipo === "interna" ? "Interna" : "Interestadual"}</td>
@@ -907,6 +991,34 @@ Abas.registrar("antecipacao", (container) => {
         { json: { vigencia_fim: hoje } });
       carregarTabela();
     } catch (erro) { status("ant-a-status", erro.message, "erro"); }
+  });
+
+  $("ant-mva").addEventListener("click", async (e) => {
+    const botao = e.target.closest("button[data-encerrar-mva]");
+    if (!botao) return;
+    const hoje = new Date().toISOString().slice(0, 10);
+    const sim = await confirmar("Encerrar a vigência da MVA",
+      `A MVA deixa de valer depois de hoje (${dataBr(hoje)}). Notas com data posterior ficarão sem MVA até haver uma nova linha. Confirma?`);
+    if (!sim) return;
+    try {
+      await api(`/api/antecipacao/mva/${botao.dataset.encerrarMva}/encerrar`,
+        { json: { vigencia_fim: hoje } });
+      carregarTabela();
+    } catch (erro) { status("ant-m-status", erro.message, "erro"); }
+  });
+  $("ant-m-criar").addEventListener("click", async () => {
+    try {
+      await api("/api/antecipacao/mva", { json: {
+        ncm: $("ant-m-ncm").value, cest: $("ant-m-cest").value,
+        descricao: $("ant-m-descricao").value,
+        percentual: $("ant-m-percentual").value,
+        vigencia_inicio: $("ant-m-inicio").value,
+        base_legal: $("ant-m-base").value } });
+      status("ant-m-status", "MVA cadastrada.", "ok");
+      ["ant-m-ncm", "ant-m-cest", "ant-m-descricao", "ant-m-percentual", "ant-m-base"]
+        .forEach((id) => { $(id).value = ""; });
+      carregarTabela();
+    } catch (erro) { status("ant-m-status", erro.message, "erro"); }
   });
 
   $("ant-a-tipo").addEventListener("change", () => {
@@ -964,6 +1076,10 @@ Abas.registrar("antecipacao", (container) => {
     } catch (erro) { status("ant-status", erro.message, "erro"); return; }
     $("ant-aviso").textContent = catalogo.avisos.homologacao;
     $("ant-aviso-reducao").textContent = catalogo.avisos.reducao;
+    $("ant-codigos-receita").textContent =
+      "Código de receita do DAE, só como referência (SEFAZ-BA): "
+      + (catalogo.codigos_receita || []).map((c) => `${c.codigo} ${c.descricao}`).join("; ")
+      + ". A redução simulada não alcança a antecipação total.";
     $("ant-lim-arquivos").textContent = catalogo.limites.arquivos;
     opcoes($("ant-f-estado"), catalogo.estados, { vazio: "Todas" });
     opcoes($("ant-i-metodo"), catalogo.metodos);

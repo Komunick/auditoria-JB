@@ -83,3 +83,6 @@ Respostas registradas na spec; P-01 e P-08 confirmadas no mesmo dia.
 - [x] A017 Conferência com XML reais de clientes, fora do Git (4 notas,
   27/11/2026; ver validacao.md).
 - [ ] A018 Deploy e concessão das permissões, pelo dono.
+- [x] A029 PR #50 para `dev`. Merge na `dev` e promoção para a `main` autorizados
+  pela direção em 30/11/2026; sem Linear. O ciclo do deploy automático precisa
+  ser conferido no servidor.

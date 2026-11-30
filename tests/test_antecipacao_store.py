@@ -493,7 +493,7 @@ def consultas_sefaz(caminho: str) -> None:
             checar("imutavel" in str(exc), exc)
     store.fechar()
 
-    # Banco do schema 2 (sem a tabela) abre, ganha a tabela e a versao 3.
+    # Banco do schema 2 (sem a tabela) abre, ganha a tabela e a versao atual.
     conn = sqlite3.connect(caminho)
     conn.execute("DROP TABLE consulta_sefaz")
     conn.execute("PRAGMA user_version=2")
@@ -501,7 +501,7 @@ def consultas_sefaz(caminho: str) -> None:
     conn.close()
     reaberto = AntecipacaoStore(caminho)
     checar(reaberto.contar("consulta_sefaz") == 0, "tabela recriada")
-    checar(reaberto._conn.execute("PRAGMA user_version").fetchone()[0] == 3,
+    checar(reaberto._conn.execute("PRAGMA user_version").fetchone()[0] == 4,
            "versao do schema")
     reaberto.fechar()
 

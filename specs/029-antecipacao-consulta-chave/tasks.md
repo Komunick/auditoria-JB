@@ -45,3 +45,6 @@ repositório. Evidências em `validacao.md`.
   autorização da JB e do dono. Nada desta entrega falou com a SEFAZ.
 - [ ] B013 Decisão da JB sobre registrar a ciência da operação (P-01).
 - [ ] B014 Deploy, variável de ambiente e concessão da permissão, pelo dono.
+- [x] B015 PR #53. Merge na `dev`, promoção para a `main` e ativação da busca em
+  produção (`AUDITORIA_NFE_DFE_AMBIENTE=producao`) autorizados pela direção em
+  30/11/2026; sem Linear. A primeira consulta real continua sem ter sido feita.
