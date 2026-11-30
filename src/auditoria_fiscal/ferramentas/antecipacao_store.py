@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from ..core import antecipacao_ba as ab
 
-VERSAO_SCHEMA = 1
+VERSAO_SCHEMA = 2
 
 ESTADO_REVISAO = "em_revisao"
 ESTADO_APROVADA = "aprovada"
@@ -37,7 +37,7 @@ ORIGEM_AUTOMATICA = "automatica"
 ORIGEM_REVISOR = "revisor"
 
 CONFIG_PADRAO = {
-    "metodo_padrao": ab.METODO_POR_DENTRO,
+    "metodo_padrao": ab.METODO_DIFERENCA_ALIQUOTAS,
     "componentes": dict(ab.COMPONENTES_PADRAO),
     "reducao_percentual": "20",
     "dia_vencimento": 25,
@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS empresa (
   cnpj TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   regime TEXT NOT NULL DEFAULT '',
+  credenciada INTEGER NOT NULL DEFAULT 0,
   atualizado_por_login TEXT NOT NULL DEFAULT '',
   atualizado_em TEXT NOT NULL DEFAULT ''
 );
@@ -243,6 +244,11 @@ class AntecipacaoStore:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.executescript(_TABELAS)
+        # Schema 2 (27/11/2026): credenciamento na SEFAZ-BA (P-04).
+        colunas = {l["name"] for l in conn.execute("PRAGMA table_info(empresa)")}
+        if "credenciada" not in colunas:
+            conn.execute("ALTER TABLE empresa ADD COLUMN credenciada"
+                         " INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_INDICES)
         conn.executescript(_TRIGGERS)
         conn.execute(f"PRAGMA user_version={VERSAO_SCHEMA}")
@@ -454,8 +460,13 @@ class AntecipacaoStore:
             "SELECT e.*, (SELECT COUNT(*) FROM nota n WHERE n.cnpj_dest=e.cnpj)"
             " AS notas FROM empresa e ORDER BY e.nome, e.cnpj")]
 
-    def definir_regime(self, cnpj: str, regime: str, *, usuario_id: int = 0,
+    def definir_regime(self, cnpj: str, regime: str, *,
+                       credenciada: bool | None = None, usuario_id: int = 0,
                        usuario_login: str = "") -> dict:
+        """Regime tributario e credenciamento na SEFAZ-BA (P-04), os dois
+        informados por uma pessoa. O regime muda a conta (metodo confirmado
+        e dispensa do ativo, P-01 e P-05): as notas em revisao da empresa
+        sao recalculadas na mesma transacao."""
         cnpj = ab.so_digitos(cnpj)
         if regime not in ab.REGIMES:
             raise ab.ErroAntecipacao("REGIME_INVALIDO", "Regime desconhecido.")
@@ -465,15 +476,34 @@ class AntecipacaoStore:
                                  (cnpj,)).fetchone()
             if linha is None:
                 raise LookupError("Empresa não encontrada.")
-            if linha["regime"] == regime:
+            novo_cred = (bool(linha["credenciada"]) if credenciada is None
+                         else bool(credenciada))
+            mudancas = []
+            if linha["regime"] != regime:
+                mudancas.append(
+                    f"regime {linha['regime'] or 'não informado'} -> {regime}")
+            if bool(linha["credenciada"]) != novo_cred:
+                mudancas.append("credenciada na SEFAZ-BA: "
+                                + ("sim" if novo_cred else "não"))
+            if not mudancas:
                 return
             conn.execute(
-                "UPDATE empresa SET regime=?, atualizado_por_login=?,"
-                " atualizado_em=? WHERE cnpj=?",
-                (regime, usuario_login, agora(), cnpj))
+                "UPDATE empresa SET regime=?, credenciada=?,"
+                " atualizado_por_login=?, atualizado_em=? WHERE cnpj=?",
+                (regime, int(novo_cred), usuario_login, agora(), cnpj))
+            recalculadas = 0
+            if linha["regime"] != regime:
+                for nota in conn.execute(
+                        "SELECT id FROM nota WHERE cnpj_dest=? AND estado=?",
+                        (cnpj, ESTADO_REVISAO)).fetchall():
+                    self._recalcular(conn, nota["id"])
+                    self._avancar(conn, nota["id"])
+                    recalculadas += 1
             self._evento(
                 conn, "regime_definido",
-                f"empresa {cnpj}: {linha['regime'] or 'não informado'} -> {regime}",
+                f"empresa {cnpj}: " + "; ".join(mudancas)
+                + (f"; {recalculadas} nota(s) em revisão recalculada(s)"
+                   if recalculadas else ""),
                 usuario_id=usuario_id, usuario_login=usuario_login)
         self._transacao(_definir)
         return dict(self._conn.execute(
@@ -523,12 +553,16 @@ class AntecipacaoStore:
         parametros = self._parametros(nota)
         tabela = ab.TabelaAliquotas([dict(l) for l in conn.execute(
             "SELECT * FROM aliquota")])
+        empresa = conn.execute("SELECT regime FROM empresa WHERE cnpj=?",
+                               (nota["cnpj_dest"],)).fetchone()
+        regime = empresa["regime"] if empresa else ""
         soma = 0
         for linha in conn.execute(
                 "SELECT * FROM item WHERE nota_id=? ORDER BY ordem",
                 (nota_id,)).fetchall():
             r = ab.avaliar_item(self._entrada_item(linha), entrada_nota,
-                                parametros, tabela, linha["finalidade"])
+                                parametros, tabela, linha["finalidade"],
+                                regime)
             decisao, origem = linha["decisao"], linha["decisao_origem"]
             motivo, por, em = (linha["decisao_motivo"],
                                linha["decisao_por_login"], linha["decisao_em"])
@@ -540,7 +574,8 @@ class AntecipacaoStore:
             else:
                 decisao = ab.decisao_automatica(r["pendencias"], r["a_recolher"])
                 origem = ORIGEM_AUTOMATICA if decisao else ""
-                motivo = por = em = ""
+                motivo = ab.motivo_automatico(r["pendencias"])[:MAX_MOTIVO]
+                por = em = ""
             valor = ab.centavos(r["a_recolher"])
             if decisao == ab.DECISAO_CALCULAR:
                 soma += valor
@@ -894,7 +929,7 @@ class AntecipacaoStore:
         total = self._conn.execute(
             f"SELECT COUNT(*) AS n FROM nota n{onde}", valores).fetchone()["n"]
         linhas = self._conn.execute(
-            "SELECT n.*, e.regime,"
+            "SELECT n.*, e.regime, e.credenciada,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id) AS itens,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id"
             "   AND i.decisao='') AS pendentes"
@@ -914,7 +949,7 @@ class AntecipacaoStore:
 
     def detalhar(self, nota_id: int) -> dict:
         nota = self._conn.execute(
-            "SELECT n.*, e.regime FROM nota n JOIN empresa e"
+            "SELECT n.*, e.regime, e.credenciada FROM nota n JOIN empresa e"
             " ON e.cnpj=n.cnpj_dest WHERE n.id=?", (nota_id,)).fetchone()
         if nota is None:
             raise LookupError("Nota não encontrada.")
@@ -938,7 +973,7 @@ class AntecipacaoStore:
         config = self.configuracao()
         percentual = Decimal(config["reducao_percentual"])
         linhas = self._conn.execute(
-            "SELECT n.cnpj_dest, e.nome, e.regime, n.competencia,"
+            "SELECT n.cnpj_dest, e.nome, e.regime, e.credenciada, n.competencia,"
             " COUNT(DISTINCT n.id) AS notas,"
             " COUNT(DISTINCT CASE WHEN n.estado='aprovada' THEN n.id END)"
             "   AS aprovadas,"
@@ -963,10 +998,12 @@ class AntecipacaoStore:
             dados["vencimento_referencia"] = ab.vencimento_de_referencia(
                 linha["competencia"], config["dia_vencimento"]).isoformat()
             dados["reducao_percentual"] = config["reducao_percentual"]
-            # Simulacao: so para Simples Nacional e so sobre compras para
-            # revenda (antecipacao parcial). Elegibilidade e pagamento no
-            # prazo NAO sao verificados aqui (pendencia P-04).
-            if linha["regime"] == ab.REGIME_SIMPLES and linha["aprovado_revenda"]:
+            # Simulacao: so para empresa do Simples Nacional credenciada na
+            # SEFAZ-BA (P-04) e so sobre compras para revenda. Credenciamento
+            # e' informado por pessoa; pagamento ate o dia 25 NAO e' verificado.
+            dados["credenciada"] = bool(linha["credenciada"])
+            if (linha["regime"] == ab.REGIME_SIMPLES and linha["credenciada"]
+                    and linha["aprovado_revenda"]):
                 reducao = ab.centavos(ab.reducao_simulada(
                     ab.de_centavos(linha["aprovado_revenda"]), percentual))
                 dados["reducao_simulada"] = reducao

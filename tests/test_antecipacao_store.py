@@ -74,7 +74,8 @@ def main() -> int:
     store = AntecipacaoStore(caminho)
     checar(store.contar("aliquota") == 28, "reabrir o banco nao pode duplicar")
     config = store.configuracao()
-    checar(config["metodo_padrao"] == ab.METODO_POR_DENTRO
+    # Sugestao de metodo: o confirmado pelo Fiscal (P-01, 27/11/2026).
+    checar(config["metodo_padrao"] == ab.METODO_DIFERENCA_ALIQUOTAS
            and config["reducao_percentual"] == "20"
            and config["dia_vencimento"] == 25, config)
 
@@ -172,6 +173,16 @@ def main() -> int:
     levanta(lambda: store.aprovar(r4["nota_id"], revision=d4["revision"], **QUEM),
             "REGIME_NAO_INFORMADO", "aprovar sem regime")
     store.definir_regime(fab.CNPJ_DEST, ab.REGIME_SIMPLES, **QUEM)
+    # O regime muda a conta (P-01, P-05): a nota em revisao e' recalculada e
+    # a revision avanca; quem tinha a versao velha precisa reler.
+    try:
+        store.aprovar(r4["nota_id"], revision=d4["revision"], **QUEM)
+        checar(False, "revision velha depois do regime deveria ser recusada")
+    except ConcorrenciaError:
+        pass
+    d4 = store.detalhar(r4["nota_id"])
+    checar(any("recalculada" in e["detalhe"] for e in store.eventos_gerais()
+               if e["tipo"] == "regime_definido"), "recalculo na trilha")
     levanta(lambda: store.aprovar(r4["nota_id"], revision=d4["revision"], **QUEM),
             "ITENS_SEM_DECISAO", "aprovar com item pendente")
 
@@ -268,6 +279,13 @@ def main() -> int:
     checar(linha["notas"] == 4 and linha["aprovadas"] == 2, linha)
     # Reducao simulada so sobre REVENDA: o item 4 da nota 4 virou uso e consumo.
     checar(linha["aprovado_revenda"] == 16981 + 16981, linha["aprovado_revenda"])
+    # P-04: sem o credenciamento na SEFAZ-BA nao ha reducao simulada.
+    checar(linha["reducao_simulada"] is None and linha["credenciada"] is False,
+           linha)
+    store.definir_regime(fab.CNPJ_DEST, ab.REGIME_SIMPLES, credenciada=True,
+                         **QUEM)
+    linha = store.resumo(competencia="10/2026")[0]
+    checar(linha["credenciada"] is True, linha)
     checar(linha["reducao_simulada"] == 6792, linha["reducao_simulada"])
     checar(linha["aprovado_com_reducao"] == 39056 - 6792, linha)
     checar(linha["vencimento_referencia"] == "2026-11-25", linha)
@@ -277,6 +295,8 @@ def main() -> int:
     checar(store.resumo()[0]["reducao_simulada"] is None,
            "fora do Simples nao ha simulacao de reducao")
     store.definir_regime(fab.CNPJ_DEST, ab.REGIME_SIMPLES, **QUEM)
+    checar(store.resumo()[0]["reducao_simulada"] == 6792,
+           "o credenciamento sobrevive a troca de regime")
 
     exportados = store.itens_para_exportar(competencia="2026-10",
                                            estado="aprovada")
@@ -362,7 +382,44 @@ def main() -> int:
            and store.contar("evento") == eventos_antes,
            "a transacao deveria ter sido desfeita por inteiro")
 
+    # P-05: ativo imobilizado de empresa do Simples sai do calculo sozinho,
+    # com o motivo; muda junto com o regime enquanto a nota esta em revisao.
+    outra = "22333444000155"
+    # Setembro: antes da aliquota interna de teste (22%) criada acima.
+    r6 = importar(store, fab.xml_nfe([fab.item(p_icms="7.00", v_icms="70.00")],
+                                     uf="SP", numero=6, cnpj_dest=outra,
+                                     data="2026-09-15"),
+                  metodo=ab.METODO_DIFERENCA_ALIQUOTAS, finalidade="ativo")
+    item = store.detalhar(r6["nota_id"])["itens"][0]
+    checar(item["decisao"] == "calcular" and item["a_recolher"] == 15792,
+           f"sem regime o ativo e' calculado: {item['decisao']} {item['a_recolher']}")
+    store.definir_regime(outra, ab.REGIME_SIMPLES, **QUEM)
+    d6 = store.detalhar(r6["nota_id"])
+    item = d6["itens"][0]
+    checar(item["decisao"] == "excluir"
+           and item["decisao_origem"] == "automatica"
+           and "272" in item["decisao_motivo"] and d6["a_recolher"] == 0,
+           f"ativo do Simples dispensado: {item}")
+    store.definir_regime(outra, "outro", **QUEM)
+    item = store.detalhar(r6["nota_id"])["itens"][0]
+    checar(item["decisao"] == "calcular" and item["decisao_motivo"] == "",
+           f"fora do Simples volta ao calculo: {item}")
+
     store.fechar()
+
+    # Banco do schema 1 (sem a coluna do credenciamento) abre e migra.
+    antigo = os.path.join(pasta, "schema1.db")
+    conn = sqlite3.connect(antigo)
+    conn.execute("CREATE TABLE empresa (cnpj TEXT PRIMARY KEY, nome TEXT NOT"
+                 " NULL DEFAULT '', regime TEXT NOT NULL DEFAULT '',"
+                 " atualizado_por_login TEXT NOT NULL DEFAULT '',"
+                 " atualizado_em TEXT NOT NULL DEFAULT '')")
+    conn.execute("INSERT INTO empresa(cnpj, regime) VALUES('1', 'outro')")
+    conn.commit()
+    conn.close()
+    migrado = AntecipacaoStore(antigo)
+    checar(migrado.empresas()[0]["credenciada"] == 0, "migracao do schema 1")
+    migrado.fechar()
     print("OK - antecipacao store: duplicidade, revisao, aprovacao, totais e trilha")
     return 0
 

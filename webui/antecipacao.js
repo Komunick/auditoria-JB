@@ -68,8 +68,9 @@ Abas.registrar("antecipacao", (container) => {
         <div id="ant-importar-area" class="oculto">
           <p class="dica">Selecione um ou vários XML de NF-e (até
              <span id="ant-lim-arquivos"></span> por envio). O
-             <b>método</b> é escolha sua e fica gravado em cada nota; a memória
-             mostra quanto daria pelo outro método.</p>
+             <b>método</b> fica gravado em cada nota; a memória mostra quanto
+             daria pelos outros. Para empresa do Simples Nacional, o Fiscal
+             confirmou a diferença de alíquotas sobre a base por dentro.</p>
           <div class="linha-form">
             <label>Método de cálculo
               <select id="ant-i-metodo"></select>
@@ -77,9 +78,9 @@ Abas.registrar("antecipacao", (container) => {
             <label>Finalidade da compra
               <select id="ant-i-finalidade"><option value="">Definir na revisão</option></select>
             </label>
-            <label class="pat-checkbox" title="Sem ICMS destacado, calcula o crédito pela alíquota interestadual da tabela">
-              <span>Autorizar crédito de referência quando não houver destaque</span>
-              <input id="ant-i-presuncao" type="checkbox">
+            <label class="pat-checkbox" title="Sem ICMS destacado, presume o crédito pela alíquota interestadual da tabela (regra do Fiscal, P-02)">
+              <span>Presumir o crédito na nota sem ICMS destacado</span>
+              <input id="ant-i-presuncao" type="checkbox" checked>
             </label>
           </div>
           <div class="linha-form">
@@ -401,8 +402,11 @@ Abas.registrar("antecipacao", (container) => {
 
   function linhaMemoria(item) {
     const m = item.memoria;
-    const outro = m.comparativo
-      ? `${reais(m.comparativo.a_recolher)}` : "—";
+    const rotuloMetodo = (chave) => ({ diferenca_aliquotas: "dif. de alíquotas",
+      por_dentro: "por dentro", diferenca_simples: "dif. simples" })[chave] || chave;
+    const outro = (m.comparativos || []).length
+      ? m.comparativos.map((c) => `<span class="ant-comp">${esc(rotuloMetodo(c.metodo))}:</span> <span class="ant-comp">${reais(c.a_recolher)}</span>`).join("<br>")
+      : "—";
     const pendencias = item.pendencias.map((p) =>
       `<div class="${p.tipo === "aviso" ? "" : p.tipo === "impede" ? "conc-erro" : "conc-alerta"}">${esc(p.mensagem)}</div>`).join("");
     const decisao = item.decisao
@@ -422,7 +426,7 @@ Abas.registrar("antecipacao", (container) => {
         <td class="conc-num">${reais(m.base_calculo)}<div class="dica">interna ${pct(m.aliquota_interna)}${m.divisor ? `<br>÷ ${esc(String(m.divisor).replace(".", ","))}` : ""}</div></td>
         <td class="conc-num">${reais(m.icms_interno)}</td>
         <td class="conc-num">${item.decisao === "calcular" ? `<b>${reais(m.a_recolher)}</b>`
-          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}<div class="dica" title="Quanto daria pelo outro método de cálculo">outro método:<br>${outro}</div></td>
+          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}${m.aliquota_aplicada ? `<div class="dica"><span class="ant-comp">base × ${pct(m.aliquota_aplicada)}</span></div>` : ""}<div class="dica" title="Quanto daria pelos outros métodos de cálculo">outros métodos:<br>${outro}</div></td>
         <td class="ant-situacao">${decisao}${pendencias}</td>
       </tr>`;
   }
@@ -458,14 +462,18 @@ Abas.registrar("antecipacao", (container) => {
             <input id="ant-n-competencia" type="text" size="8" maxlength="7" value="${esc(compBr(nota.competencia))}" ${editavel ? "" : "disabled"}>
           </label>
           <label class="pat-checkbox">
-            <span>Crédito de referência autorizado</span>
+            <span>Crédito presumido (nota sem destaque)</span>
             <input id="ant-n-presuncao" type="checkbox" ${nota.presuncao ? "checked" : ""} ${editavel ? "" : "disabled"}>
           </label>
           <button id="ant-n-aplicar" type="button" class="${editavel ? "" : "oculto"}">Aplicar e recalcular</button>
           <label>Regime da empresa
             <select id="ant-n-regime" ${pode.revisar ? "" : "disabled"}></select>
           </label>
-          <button id="ant-n-regime-salvar" type="button" class="${pode.revisar ? "" : "oculto"}">Salvar regime</button>
+          <label class="pat-checkbox" title="Condição da redução de 20% (P-04). Informado por uma pessoa; o sistema não consulta a SEFAZ.">
+            <span>Credenciada na SEFAZ-BA</span>
+            <input id="ant-n-credenciada" type="checkbox" ${nota.credenciada ? "checked" : ""} ${pode.revisar ? "" : "disabled"}>
+          </label>
+          <button id="ant-n-regime-salvar" type="button" class="${pode.revisar ? "" : "oculto"}">Salvar empresa</button>
         </div>
 
         <h3 class="pat-titulo">Produtos por CFOP e alíquota</h3>
@@ -576,7 +584,8 @@ Abas.registrar("antecipacao", (container) => {
       if (!$("ant-n-regime").value) { status("ant-n-status", "Escolha o regime.", "erro"); return; }
       try {
         await api(`/api/antecipacao/empresas/${nota.cnpj_dest}`, {
-          method: "PUT", json: { regime: $("ant-n-regime").value } });
+          method: "PUT", json: { regime: $("ant-n-regime").value,
+            credenciada: $("ant-n-credenciada").checked } });
         abrirNota(nota.id);
       } catch (erro) { status("ant-n-status", erro.message, "erro"); }
     });
@@ -705,7 +714,7 @@ Abas.registrar("antecipacao", (container) => {
       <tr>
         <td>${esc(compBr(l.competencia))}<div class="dica">venc. de referência ${esc(dataBr(l.vencimento_referencia))}</div></td>
         <td>${esc(l.nome)}<div class="dica">${esc(cnpjBr(l.cnpj))}</div></td>
-        <td class="${l.regime ? "" : "conc-alerta"}">${esc(l.regime_rotulo)}</td>
+        <td class="${l.regime ? "" : "conc-alerta"}">${esc(l.regime_rotulo)}${l.credenciada ? `<div class="dica">credenciada na SEFAZ-BA</div>` : ""}</td>
         <td>${l.aprovadas} de ${l.notas} aprovada(s)${l.itens_pendentes
           ? `<div class="conc-alerta">${l.itens_pendentes} item(ns) aguardando</div>` : ""}</td>
         <td class="conc-num"><b>${esc(dinheiro(l.aprovado))}</b></td>
@@ -743,9 +752,10 @@ Abas.registrar("antecipacao", (container) => {
     }
     status("ant-c-status", "");
     const coluna = (chave) => r.metodos[chave];
+    const valor = (chave, campo) => (coluna(chave) ? coluna(chave)[campo] : null);
     const linha = (titulo, campo, formato = reais) => `
       <tr><td>${titulo}</td>${catalogo.metodos.map((m) =>
-        `<td class="conc-num">${coluna(m.chave)[campo] === null ? "—" : formato(coluna(m.chave)[campo])}</td>`).join("")}</tr>`;
+        `<td class="conc-num">${valor(m.chave, campo) === null || valor(m.chave, campo) === undefined ? "—" : formato(valor(m.chave, campo))}</td>`).join("")}</tr>`;
     $("ant-c-resultado").innerHTML = `
       <p class="dica">Crédito <b>${esc(rotulo([{ chave: "destacado", rotulo: "destacado" },
         { chave: "calculado", rotulo: "calculado pela tabela" }], r.tipo_credito))}</b>:
@@ -764,6 +774,7 @@ Abas.registrar("antecipacao", (container) => {
           ${linha("Valor sem ICMS", "valor_sem_icms")}
           ${linha("Base de cálculo", "base_calculo")}
           ${linha("ICMS interno", "icms_interno")}
+          ${linha("Alíquota sobre a base", "aliquota_aplicada", pct)}
           ${linha("<b>A recolher</b>", "a_recolher")}
         </tbody>
       </table></div>`;

@@ -31,9 +31,15 @@ Para a mesma nota de R$ 1.000,00 vinda de SP com R$ 70,00 de ICMS destacado:
 | A recolher | **R$ 169,81** | **R$ 135,00** |
 
 Nenhuma das duas é escolhida pelo programa. O método é parâmetro explícito de
-cada nota, fica gravado, e a memória de cada item mostra quanto daria pelo
-outro. O método sugerido na importação nasce como o da Fonte A, por ser o
-documento formal do setor, e é configurável.
+cada nota, fica gravado, e a memória de cada item mostra quanto daria pelos
+outros.
+
+**Atualização de 27/11/2026 (P-01).** O Fiscal respondeu com uma terceira
+conta, confirmada com a consultoria, para o DIFAL de empresa do Simples
+Nacional: a mesma base por dentro, multiplicada pela diferença entre a
+alíquota interna e a interestadual. No exemplo, 1.169,81 × (20,5% − 7%) =
+**R$ 157,92**. Ela passou a ser o método sugerido na importação; os outros
+dois continuam disponíveis e aparecem como comparativo.
 
 **Observação do sistema atual, não homologada:** o art. 12-A da Lei 7.014/1996
 descreve a antecipação parcial como "aplicação da alíquota interna sobre a base
@@ -90,10 +96,13 @@ independente". Ver P-01.
 - Há ICMS próprio destacado (`vICMS` > 0): usa o valor da nota.
 - Não há destaque e a presunção **não** foi autorizada para a nota: o item não
   tem cálculo. Fica sem valor — não vira zero.
-- Não há destaque e a presunção foi autorizada: crédito = valor da operação ×
+- Não há destaque e a presunção está ligada: crédito = valor da operação ×
   alíquota interestadual de referência (4% para origem da mercadoria 1, 2, 3
-  ou 8; senão a da UF de origem). O crédito de referência não é arredondado
-  antes da conta (P-08).
+  ou 8; senão a da UF de origem), arredondado a centavos, meio para cima,
+  antes da conta (P-08). A presunção vem ligada na importação (P-02) e pode
+  ser desligada nota a nota.
+- Na diferença de alíquotas, a alíquota interestadual é a destacada na nota
+  ou, sem destaque, a de referência usada no crédito presumido.
 
 ### Pendências do item
 
@@ -101,7 +110,8 @@ independente". Ver P-01.
 |---|---|---|
 | Impede | Não há como mandar calcular enquanto durar | finalidade não informada; sem destaque e sem presunção; sem alíquota interna ou interestadual vigente; NCM, CFOP, CST, origem ou valor faltando; valor da operação ≤ 0; resultado negativo |
 | Decisão | Há número, mas uma pessoa decide se vale, com motivo | indício de ICMS-ST (CST 10, 30, 60, 70; CSOSN 201, 202, 203, 500; ST destacada); isento, não tributado ou suspensão (CST 40, 41, 50; CSOSN 103, 300, 400); redução de base (CST 20); diferimento (CST 51); monofásico ou "outras" (CST 02, 15, 53, 61, 90; CSOSN 900); FCP; CFOP que não começa por 6; alíquota destacada diferente da de referência; NF-e complementar, de ajuste ou devolução |
-| Aviso | Só informa | crédito de referência calculado; fornecedor do Simples Nacional ou MEI |
+| Aviso | Só informa | crédito presumido; fornecedor do Simples Nacional ou MEI; método diferente do confirmado para o regime da empresa |
+| Dispensa | O item sai do cálculo sozinho, com o motivo; quem revisa pode mandar calcular, com motivo | ativo imobilizado de empresa do Simples Nacional (P-05) |
 
 Item sem pendência de bloqueio é **proposto** como "calcular". A nota continua
 em revisão até alguém aprovar.
@@ -116,8 +126,10 @@ Nota aprovada é imutável; para mudar, reabre-se com motivo.
 
 Soma, em centavos, dos itens com decisão "calcular" de notas aprovadas. O que
 está em revisão aparece à parte. A redução (20%, parâmetro) é **simulação**:
-só para empresa marcada como Simples Nacional e só sobre itens de revenda; o
-sistema não verifica elegibilidade nem pagamento no prazo.
+só para empresa do Simples Nacional marcada como credenciada na SEFAZ-BA
+(P-04) e só sobre itens de revenda. Regime e credenciamento são informados
+por uma pessoa; o sistema não consulta a SEFAZ nem verifica o pagamento até o
+dia 25.
 
 ## Decisões de projeto
 
@@ -131,6 +143,13 @@ sistema não verifica elegibilidade nem pagamento no prazo.
   exportar; nenhuma entra no padrão de usuário novo (constituição, III).
 - **D-06** Linha de alíquota não muda de valor: nova vigência encerra a
   anterior na véspera. Nota aprovada guarda a alíquota usada e não muda.
+- **D-07** Método sugerido na importação: a diferença de alíquotas, a única
+  conta confirmada pelo Fiscal (para o Simples). Empresa do Simples em outro
+  método, ou de outro regime na diferença de alíquotas, recebe um aviso, não
+  um bloqueio.
+- **D-08** Trocar o regime da empresa recalcula, na mesma transação, as notas
+  dela que estão em revisão, porque o regime muda o aviso de método e a
+  dispensa do ativo. A revision dessas notas avança. Nota aprovada não muda.
 
 ## Pendências para a equipe fiscal da JB
 
@@ -163,6 +182,25 @@ padrões descritos, todos alteráveis, e marca os números como cálculo de apoi
 - **P-10 Consulta à SEFAZ pela chave.** Depende do certificado A1 de cada
   empresa. Há interesse, e de quais clientes?
 
+## Respostas da equipe fiscal (27/11/2026)
+
+Recebidas pela página de homologação, preenchida pela equipe fiscal da JB. O
+texto integral fica fora do repositório. Implementadas em 27/11/2026 (tasks
+A023 a A028); a coluna "Situação" diz o que ficou em aberto.
+
+| | Resposta | Efeito no sistema | Situação |
+|---|---|---|---|
+| P-01 | Outra fórmula: base por dentro e, sobre ela, a diferença entre a alíquota interna e a interestadual. (1.000 − 70) ÷ 0,795 = 1.169,81; 1.169,81 × (20,5% − 7%) = **R$ 157,92**. "Não se deve subtrair 13,5% do valor de R$ 239,81." Confirmação no mesmo dia: vale para o DIFAL de empresa do Simples Nacional, conferido com a consultoria. | Terceiro método, sugerido na importação (D-07). | Implementado. Em aberto: o método para empresa de outro regime. |
+| P-02 | Presumir o crédito em qualquer nota sem ICMS destacado, só para a antecipação e o DIFAL. Com destaque, vale o da nota. | A presunção vem ligada na importação. | Implementado. Em aberto: item CSOSN 400 de fornecedor do Simples continua pedindo decisão? |
+| P-03 | IPI, frete, seguro e outras despesas entram quando destacados e aplicáveis; o desconto incondicional sai. Sem parcelas destacadas, vale o total da nota. | Nenhum: é o padrão atual. | Homologado. |
+| P-04 | A redução de 20% só vale para empresa do Simples Nacional credenciada na SEFAZ-BA que pague o DAE até o dia 25 do mês seguinte. Sugestão: conferir se a nota tem MDF-e vinculado e se o credenciamento está ativo. | Marcar "credenciada na SEFAZ-BA" no cadastro da empresa e só simular a redução com as duas condições. A conferência automática depende da consulta à SEFAZ (P-10). | Implementado (cadastro). Conferência automática em etapa futura. |
+| P-05 | Ativo imobilizado de ME e EPP: dispensa do DIFAL (art. 272, I, "a", 2, do RICMS/BA). Uso e consumo: DIFAL devido, inclusive no Simples. | Item de ativo de empresa do Simples sai do cálculo com esse motivo; uso e consumo é calculado. | Implementado. O cadastro só distingue "Simples Nacional" e "outro regime". |
+| P-06 | Confirma a carga inicial da tabela. Nenhum produto com alíquota interna diferente informado. | Nenhum. | Homologado. |
+| P-07 | Mês de emissão da nota. | Nenhum: é o padrão atual (D-04). | Homologado. |
+| P-08 | Arredondamento meio para cima pela terceira casa (19,325 → 19,33; 19,324 → 19,32). Confirmação no mesmo dia: o crédito presumido é arredondado antes da conta. | O crédito presumido é arredondado a centavos antes da conta. | Implementado. |
+| P-09 | Sim, é a próxima etapa. Veio um exemplo com MVA ajustada (art. 289, §14, do RICMS/BA). | Spec própria. | Próxima etapa. |
+| P-10 | Sim. Todos os clientes têm certificado ativo. Manter também a importação manual de XML. | Spec própria. | Próxima etapa. |
+
 ## Critérios de aceite
 
 - CA-01 Os três exemplos da seção 5 da Fonte A reproduzem todas as linhas da
@@ -182,3 +220,9 @@ padrões descritos, todos alteráveis, e marca os números como cálculo de apoi
   de nota aprovada.
 - CA-09 Mudar a tabela não altera nota aprovada.
 - CA-10 Texto vindo do XML não vira fórmula na planilha exportada.
+- CA-11 O exemplo da resposta à P-01 dá 157,92 pela diferença de alíquotas; os
+  exemplos da Fonte A dão 157,92, 94,09 e 199,25 por ela.
+- CA-12 O crédito presumido é arredondado a centavos antes da conta.
+- CA-13 Ativo imobilizado de empresa do Simples sai do cálculo com o motivo do
+  art. 272; uso e consumo e ativo de outro regime são calculados.
+- CA-14 Sem o credenciamento na SEFAZ-BA, não há redução simulada.

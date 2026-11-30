@@ -4,18 +4,21 @@ Modulo PURO (constituicao, II): nao conhece FastAPI, banco nem arquivo. Recebe
 os dados da nota ja lidos, a tabela de aliquotas e os parametros escolhidos por
 uma pessoa, e devolve a memoria de calculo de cada item com as pendencias.
 
-Dois metodos convivem porque os dois documentos que originaram a ferramenta
-pedem contas diferentes para a mesma nota (spec 027, pendencia P-01):
+Tres metodos convivem (spec 027, P-01):
 
-- ``por_dentro``: especificacao funcional do Departamento Fiscal, versao 1.0.
+- ``diferenca_aliquotas``: resposta do Fiscal de 27/11/2026, confirmada com a
+  consultoria, para empresa do Simples Nacional.
   BC = (valor da operacao - credito) / (1 - aliquota interna);
-  ICMS interno = BC x aliquota interna; a recolher = ICMS interno - credito.
+  a recolher = BC x (aliquota interna - aliquota interestadual).
+- ``por_dentro``: especificacao funcional do Departamento Fiscal, versao 1.0.
+  Mesma BC; ICMS interno = BC x aliquota interna; a recolher = ICMS interno -
+  credito.
 - ``diferenca_simples``: aliquota interna sobre o valor da operacao, menos o
   credito (a conta do prototipo e a redacao do art. 12-A da Lei 7.014/1996
   para a antecipacao parcial).
 
 O metodo nunca e' escolhido pelo programa: vem dos parametros da nota, fica
-gravado na memoria e a memoria mostra quanto daria pelo outro metodo.
+gravado na memoria e a memoria mostra quanto daria pelos outros metodos.
 
 Nada aqui "libera" imposto: item com excecao ou duvida nasce sem decisao e so
 entra na soma depois que uma pessoa decide (secoes 6 e 8 da especificacao).
@@ -37,12 +40,17 @@ UF_DESTINO = "BA"
 
 METODO_POR_DENTRO = "por_dentro"
 METODO_DIFERENCA = "diferenca_simples"
+METODO_DIFERENCA_ALIQUOTAS = "diferenca_aliquotas"
 METODOS = {
+    METODO_DIFERENCA_ALIQUOTAS:
+        "Diferença de alíquotas sobre a base por dentro (Fiscal, 27/11/2026)",
     METODO_POR_DENTRO:
         "Base por dentro (especificação do Fiscal, v1.0)",
     METODO_DIFERENCA:
         "Alíquota interna sobre o valor da operação, menos o crédito",
 }
+# Metodo confirmado pelo Fiscal para empresa do Simples Nacional (P-01).
+METODO_DO_SIMPLES = METODO_DIFERENCA_ALIQUOTAS
 
 FINALIDADE_REVENDA = "revenda"
 FINALIDADES = {
@@ -68,7 +76,7 @@ CREDITO_DESTACADO = "destacado"
 CREDITO_CALCULADO = "calculado"
 TIPOS_CREDITO = {
     CREDITO_DESTACADO: "Destacado na nota",
-    CREDITO_CALCULADO: "Calculado (crédito de referência)",
+    CREDITO_CALCULADO: "Presumido (nota sem destaque)",
 }
 
 # Parcelas que compoem o valor da operacao. Quais entram e' parametro, porque
@@ -108,6 +116,12 @@ P_ALIQUOTA_DIVERGENTE = "ALIQUOTA_DIVERGENTE"
 P_NFE_NAO_NORMAL = "NFE_NAO_NORMAL"
 P_CREDITO_CALCULADO = "CREDITO_CALCULADO"
 P_FORNECEDOR_SIMPLES = "FORNECEDOR_SIMPLES"
+P_METODO_REGIME = "METODO_DIFERENTE_DO_CONFIRMADO"
+P_DISPENSA_ATIVO = "DISPENSA_ATIVO_ME_EPP"
+
+# Pendencias que tiram o item do calculo sem pedir decisao: a regra ja foi
+# dada pelo Fiscal. Quem revisa pode mandar calcular, com motivo.
+DISPENSAS = frozenset({P_DISPENSA_ATIVO})
 
 # Motivos para a nota nem entrar (fora do escopo desta ferramenta).
 R_CHAVE = "CHAVE_INVALIDA"
@@ -433,19 +447,23 @@ class Calculo:
     base_calculo: Decimal
     icms_interno: Decimal
     a_recolher: Decimal
+    # So no metodo da diferenca de aliquotas: interna - interestadual (13.5).
+    aliquota_aplicada: Decimal | None = None
 
 
 def calcular(valor_operacao: Decimal, credito: Decimal,
-             aliquota_interna: Decimal, metodo: str) -> Calculo:
+             aliquota_interna: Decimal, metodo: str,
+             aliquota_interestadual: Decimal | None = None) -> Calculo:
     """Aplica a formula. Precisao intermediaria preservada; so o resultado
     monetario e' arredondado a duas casas (secao 8 da especificacao).
 
     O MESMO credito entra na base e no abatimento (secao 3: "o mesmo credito
-    deve ser utilizado nas etapas 3 e 5")."""
+    deve ser utilizado nas etapas 3 e 5"). Na diferenca de aliquotas o credito
+    so forma a base; o abatimento vem da aliquota interestadual."""
     if metodo not in METODOS:
         raise ErroAntecipacao("METODO_INVALIDO", "Método de cálculo desconhecido.")
     fracao = aliquota_interna / CEM
-    if metodo == METODO_POR_DENTRO:
+    if metodo in (METODO_POR_DENTRO, METODO_DIFERENCA_ALIQUOTAS):
         divisor = Decimal(1) - fracao
         if divisor <= 0:
             raise ErroAntecipacao(
@@ -453,18 +471,28 @@ def calcular(valor_operacao: Decimal, credito: Decimal,
         sem_icms = valor_operacao - credito
         base = sem_icms / divisor
         interno = base * fracao
+        aplicada = None
+        if metodo == METODO_DIFERENCA_ALIQUOTAS:
+            if aliquota_interestadual is None:
+                raise ErroAntecipacao(
+                    P_SEM_ALIQUOTA_INTERESTADUAL,
+                    "Falta a alíquota interestadual para a diferença de alíquotas.")
+            aplicada = aliquota_interna - aliquota_interestadual
+            resultado = base * aplicada / CEM
+        else:
+            resultado = interno - credito
         return Calculo(metodo, arredondar(valor_operacao), arredondar(credito),
                        aliquota_interna, divisor, arredondar(sem_icms),
                        arredondar(base), arredondar(interno),
-                       arredondar(interno - credito))
+                       arredondar(resultado), aplicada)
     interno = valor_operacao * fracao
     return Calculo(metodo, arredondar(valor_operacao), arredondar(credito),
                    aliquota_interna, None, None, arredondar(valor_operacao),
                    arredondar(interno), arredondar(interno - credito))
 
 
-def outro_metodo(metodo: str) -> str:
-    return METODO_DIFERENCA if metodo == METODO_POR_DENTRO else METODO_POR_DENTRO
+def outros_metodos(metodo: str) -> list[str]:
+    return [m for m in METODOS if m != metodo]
 
 
 # ----------------------------------------------------------------------
@@ -595,14 +623,35 @@ def valor_da_operacao(item: ItemEntrada, componentes: dict) -> tuple[Decimal | N
 
 
 def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
-                 tabela: TabelaAliquotas, finalidade: str = "") -> dict:
+                 tabela: TabelaAliquotas, finalidade: str = "",
+                 regime: str = "") -> dict:
     """Memoria de calculo e pendencias de um item.
 
-    Devolve {"pendencias": [...], "memoria": {...}, "a_recolher": Decimal|None,
-    "aliquota_credito": str|None}. `a_recolher` e' None quando nao ha como
-    calcular — nunca zero no lugar do desconhecido."""
+    `regime` e' o da empresa destinataria, informado por uma pessoa ("" quando
+    ainda nao foi). Devolve {"pendencias": [...], "memoria": {...},
+    "a_recolher": Decimal|None, "aliquota_credito": str|None}. `a_recolher`
+    e' None quando nao ha como calcular — nunca zero no lugar do
+    desconhecido."""
     pendencias: list[dict] = []
     quando = nota.dt_emissao
+
+    # Regras do Fiscal que dependem do regime da empresa (P-01 e P-05).
+    if finalidade == "ativo" and regime == REGIME_SIMPLES:
+        pendencias.append(_pendencia(
+            P_DISPENSA_ATIVO, AVISO,
+            "Ativo imobilizado de ME ou EPP: dispensa do DIFAL (RICMS/BA, "
+            "art. 272, I, \"a\", 2). Fica fora do cálculo."))
+    if regime == REGIME_SIMPLES and parametros.metodo != METODO_DO_SIMPLES:
+        pendencias.append(_pendencia(
+            P_METODO_REGIME, AVISO,
+            "Para empresa do Simples Nacional o Fiscal confirmou a diferença "
+            "de alíquotas sobre a base por dentro; esta nota usa outro método."))
+    elif regime and regime != REGIME_SIMPLES \
+            and parametros.metodo == METODO_DO_SIMPLES:
+        pendencias.append(_pendencia(
+            P_METODO_REGIME, AVISO,
+            "O Fiscal confirmou a diferença de alíquotas para empresa do "
+            "Simples Nacional; para outro regime o método não foi confirmado."))
 
     faltando = []
     if len(so_digitos(item.ncm)) != 8:
@@ -638,8 +687,7 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
         pendencias.append(_pendencia(
             P_ISENTO, DECISAO,
             f"CST/CSOSN {cst}: operação isenta, não tributada ou com "
-            "suspensão. Ausência de destaque não é o mesmo que crédito "
-            "de referência."))
+            "suspensão: confira antes de mandar calcular."))
     if cst in _CST_REDUCAO:
         pendencias.append(_pendencia(
             P_REDUCAO_BASE, DECISAO,
@@ -706,21 +754,34 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
     elif not parametros.presuncao:
         pendencias.append(_pendencia(
             P_SEM_DESTAQUE, IMPEDE,
-            "A nota não destaca ICMS próprio e o crédito de referência "
-            "(presunção) não foi autorizado para esta nota."))
+            "A nota não destaca ICMS próprio e o crédito presumido está "
+            "desligado para esta nota."))
     elif aliq_referencia is None:
         pendencias.append(_pendencia(
             P_SEM_ALIQUOTA_INTERESTADUAL, IMPEDE,
             f"Não há alíquota interestadual cadastrada para a origem "
             f"{nota.uf_origem or '?'} na data da nota."))
     elif valor is not None:
-        credito = valor * aliq_referencia / CEM
+        # P-08: o credito presumido e' arredondado a centavos (meio para
+        # cima) antes de entrar na conta.
+        credito = arredondar(valor * aliq_referencia / CEM)
         tipo_credito, aliq_credito = CREDITO_CALCULADO, aliq_referencia
         pendencias.append(_pendencia(
             P_CREDITO_CALCULADO, AVISO,
-            f"Crédito de referência calculado a "
-            f"{texto_percentual(aliq_referencia)}% por autorização de quem "
-            "revisou; não é crédito escritural do Simples Nacional."))
+            f"Crédito presumido a {texto_percentual(aliq_referencia)}%: a "
+            "nota não destaca ICMS (regra do Fiscal, P-02). Não é crédito "
+            "escritural do Simples Nacional."))
+
+    # Aliquota interestadual da diferenca de aliquotas: a destacada na nota
+    # ou a presumida, conforme o caso (resposta da P-01).
+    aliq_inter_conta = aliq_credito if aliq_credito is not None else (
+        aliq_referencia if credito is not None else None)
+    if (parametros.metodo == METODO_DIFERENCA_ALIQUOTAS and credito is not None
+            and aliq_inter_conta is None):
+        pendencias.append(_pendencia(
+            P_SEM_ALIQUOTA_INTERESTADUAL, IMPEDE,
+            "A nota não traz a alíquota do ICMS destacado e não há alíquota "
+            f"interestadual cadastrada para a origem {nota.uf_origem or '?'}."))
 
     memoria: dict = {
         "metodo": parametros.metodo,
@@ -735,28 +796,38 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
         "aliquota_interna_base_legal": (interna or {}).get("base_legal"),
         "aliquota_interna_ncm": (interna or {}).get("ncm") or "",
         "divisor": None, "valor_sem_icms": None, "base_calculo": None,
-        "icms_interno": None, "a_recolher": None, "comparativo": None,
+        "icms_interno": None, "aliquota_aplicada": None, "a_recolher": None,
+        "comparativos": [],
     }
+
+    def _conta(metodo: str) -> Calculo | None:
+        if metodo == METODO_DIFERENCA_ALIQUOTAS and aliq_inter_conta is None:
+            return None
+        return calcular(valor, credito, aliq_interna, metodo, aliq_inter_conta)
 
     a_recolher: Decimal | None = None
     if valor is not None and credito is not None and aliq_interna is not None:
+        conta = _conta(parametros.metodo) if valor > 0 else None
         if valor <= 0:
             pendencias.append(_pendencia(
                 P_VALOR_NEGATIVO, IMPEDE,
                 "O valor da operação do item é zero ou negativo."))
-        else:
-            conta = calcular(valor, credito, aliq_interna, parametros.metodo)
-            outra = calcular(valor, credito, aliq_interna,
-                             outro_metodo(parametros.metodo))
+        elif conta is not None:
             a_recolher = conta.a_recolher
+            comparativos = []
+            for metodo in outros_metodos(parametros.metodo):
+                outra = _conta(metodo)
+                comparativos.append({
+                    "metodo": metodo,
+                    "a_recolher": _txt(outra.a_recolher) if outra else None})
             memoria.update({
                 "divisor": _txt(conta.divisor),
                 "valor_sem_icms": _txt(conta.valor_sem_icms),
                 "base_calculo": _txt(conta.base_calculo),
                 "icms_interno": _txt(conta.icms_interno),
+                "aliquota_aplicada": texto_percentual(conta.aliquota_aplicada),
                 "a_recolher": _txt(conta.a_recolher),
-                "comparativo": {"metodo": outra.metodo,
-                                "a_recolher": _txt(outra.a_recolher)},
+                "comparativos": comparativos,
             })
             if conta.a_recolher < 0:
                 pendencias.append(_pendencia(
@@ -779,10 +850,21 @@ def pede_decisao(pendencias: list[dict]) -> bool:
 
 def decisao_automatica(pendencias: list[dict], a_recolher) -> str:
     """So o item sem nenhuma pendencia de bloqueio e' proposto para a soma.
-    O resto nasce SEM decisao ("nao liberar automaticamente")."""
+    Item dispensado por regra do Fiscal (DISPENSAS) sai do calculo. O resto
+    nasce SEM decisao ("nao liberar automaticamente")."""
+    if any(p["codigo"] in DISPENSAS for p in pendencias):
+        return DECISAO_EXCLUIR
     if a_recolher is None or impede_calculo(pendencias) or pede_decisao(pendencias):
         return ""
     return DECISAO_CALCULAR
+
+
+def motivo_automatico(pendencias: list[dict]) -> str:
+    """Motivo gravado quando a regra automatica tira o item do calculo."""
+    for p in pendencias:
+        if p["codigo"] in DISPENSAS:
+            return p["mensagem"]
+    return ""
 
 
 # ----------------------------------------------------------------------
@@ -829,18 +911,22 @@ def simular(*, valor_operacao, uf_origem, quando: date, tabela: TabelaAliquotas,
             raise ErroAntecipacao(
                 P_SEM_ALIQUOTA_INTERESTADUAL,
                 "Não há alíquota interestadual cadastrada para essa origem.")
-        credito = valor * aliq_referencia / CEM
+        credito = arredondar(valor * aliq_referencia / CEM)  # P-08
         tipo = CREDITO_CALCULADO
 
     aliq_interna = Decimal(interna["percentual"])
     metodos = {}
     for metodo in METODOS:
-        conta = calcular(valor, credito, aliq_interna, metodo)
+        if metodo == METODO_DIFERENCA_ALIQUOTAS and aliq_referencia is None:
+            metodos[metodo] = None
+            continue
+        conta = calcular(valor, credito, aliq_interna, metodo, aliq_referencia)
         metodos[metodo] = {
             "divisor": _txt(conta.divisor),
             "valor_sem_icms": _txt(conta.valor_sem_icms),
             "base_calculo": _txt(conta.base_calculo),
             "icms_interno": _txt(conta.icms_interno),
+            "aliquota_aplicada": texto_percentual(conta.aliquota_aplicada),
             "a_recolher": _txt(conta.a_recolher),
         }
     return {

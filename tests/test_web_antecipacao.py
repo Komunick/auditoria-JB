@@ -115,9 +115,10 @@ def main() -> int:
     # Catalogo da ferramenta
 
     cat = ana.get(f"{API}/catalogo").json()
-    checar({m["chave"] for m in cat["metodos"]}
-           == {"por_dentro", "diferenca_simples"}, cat["metodos"])
-    checar(cat["configuracao"]["metodo_padrao"] == "por_dentro", cat)
+    checar([m["chave"] for m in cat["metodos"]]
+           == ["diferenca_aliquotas", "por_dentro", "diferenca_simples"],
+           cat["metodos"])
+    checar(cat["configuracao"]["metodo_padrao"] == "diferenca_aliquotas", cat)
     checar("BA" not in cat["ufs_origem"] and len(cat["ufs_origem"]) == 26,
            cat["ufs_origem"])
 
@@ -184,7 +185,9 @@ def main() -> int:
             memoria["icms_interno"], memoria["a_recolher"])
            == ("1000.00", "70.00", "0.795", "930.00", "1169.81", "239.81",
                "169.81"), memoria)
-    checar(memoria["comparativo"]["a_recolher"] == "135.00", memoria)
+    checar({c["metodo"]: c["a_recolher"] for c in memoria["comparativos"]}
+           == {"diferenca_aliquotas": "157.92", "diferenca_simples": "135.00"},
+           memoria)
     checar(d["grupos"][0]["cfop"] == "6102" and d["grupos"][0]["aliquota"] == "7"
            and d["grupos"][0]["a_recolher"]["centavos"] == 16981, d["grupos"])
     checar(d["tem_xml"] is True, "o XML da nota deveria estar guardado")
@@ -241,8 +244,23 @@ def main() -> int:
     checar(r.status_code == 422, f"regime invalido: {r.status_code}")
     r = ana.put(f"{API}/empresas/{fab.CNPJ_DEST}",
                 json={"regime": "simples_nacional"})
-    checar(r.status_code == 200 and r.json()["regime"] == "simples_nacional",
-           r.text)
+    checar(r.status_code == 200 and r.json()["regime"] == "simples_nacional"
+           and r.json()["credenciada"] is False, r.text)
+    # P-04: credenciamento na SEFAZ-BA, informado por quem revisa.
+    r = ana.put(f"{API}/empresas/{fab.CNPJ_DEST}",
+                json={"regime": "simples_nacional", "credenciada": True})
+    checar(r.status_code == 200 and r.json()["credenciada"] is True, r.text)
+
+    # O regime muda a conta (P-01, P-05): as notas em revisao da empresa sao
+    # recalculadas e a revision avanca; quem tinha a versao velha rele.
+    r = adm.post(f"{API}/notas/{mista_id}/aprovar", json={"revision": dm["revision"]})
+    checar(r.status_code == 409
+           and r.json()["detail"]["code"] == "REVISION_DESATUALIZADA", r.text)
+    dm = ana.get(f"{API}/notas/{mista_id}").json()
+    d = ana.get(f"{API}/notas/{ids['1']}").json()
+    checar(any(p["codigo"] == "METODO_DIFERENTE_DO_CONFIRMADO"
+               for p in d["lista_itens"][0]["pendencias"]),
+           "nota do Simples em outro metodo traz o aviso")
 
     r = adm.post(f"{API}/notas/{mista_id}/aprovar", json={"revision": dm["revision"]})
     checar(r.status_code == 409
@@ -286,7 +304,8 @@ def main() -> int:
     # Aprovadas: nota 1 (169,81) + item limpo da mista (169,81).
     checar(linha["aprovado"]["centavos"] == 33962, linha["aprovado"])
     checar(linha["em_revisao"]["centavos"] == 10692 + 20755, linha["em_revisao"])
-    checar(linha["reducao_simulada"]["centavos"] == 6792
+    checar(linha["credenciada"] is True
+           and linha["reducao_simulada"]["centavos"] == 6792
            and linha["aprovado_com_reducao"]["centavos"] == 27170, linha)
     checar(linha["vencimento_referencia"] == "2026-11-25", linha)
     checar(bruno.get(f"{API}/resumo",
@@ -311,7 +330,8 @@ def main() -> int:
               and l["Nota"] == "1/1")
     checar(float(sp["A recolher"]) == 169.81
            and float(sp["Base de cálculo"]) == 1169.81
-           and float(sp["Pelo outro método"]) == 135.0, sp)
+           and "157,92" in sp["Pelos outros métodos"]
+           and "135,00" in sp["Pelos outros métodos"], sp)
     perigoso = next(l for l in linhas if "HYPERLINK" in str(l["Produto"]))
     checar(str(perigoso["Produto"]).startswith("'="),
            f"descricao que comeca por = tem de ser neutralizada: {perigoso['Produto']!r}")

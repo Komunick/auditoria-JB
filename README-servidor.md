@@ -131,17 +131,24 @@ revisar e aprovar são passos de pessoas que podem ser diferentes.
 - Toda nota nasce **em revisão**. Item com exceção (ST, isenção, redução de
   base, FCP, CFOP interno, dado faltante, sem destaque) fica sem decisão até
   alguém decidir, com motivo. Só nota **aprovada** entra no total a recolher.
-- Dois métodos de cálculo convivem (a especificação do Fiscal e a diferença
-  simples). O método fica gravado em cada nota e a memória mostra o outro.
-  **A equipe fiscal precisa homologar o método, as hipóteses de crédito de
-  referência e os componentes da base antes do uso em produção**
-  (`specs/027-antecipacao-icms-ba/spec.md`, pendências P-01 a P-08).
+- Três métodos de cálculo convivem. A importação sugere a diferença de
+  alíquotas sobre a base por dentro, confirmada pelo Fiscal em 27/11/2026
+  para empresa do Simples Nacional; a base por dentro (especificação v1.0) e
+  a diferença simples ficam como alternativa e comparativo. O método fica
+  gravado em cada nota. Para empresa de outro regime o método ainda não foi
+  confirmado (`specs/027-antecipacao-icms-ba/spec.md`, respostas P-01 a P-10).
+- Nota sem ICMS destacado: crédito presumido pela alíquota interestadual da
+  tabela, ligado por padrão e arredondado a centavos antes da conta.
+- Regime da empresa e "credenciada na SEFAZ-BA" são informados por quem
+  revisa. A redução simulada de 20% só aparece para empresa do Simples
+  credenciada; ativo imobilizado de empresa do Simples sai do cálculo.
 - A tabela de alíquotas (interna por NCM e vigência; interestadual por UF) é
   semeada na primeira abertura do `antecipacao.db` e mantida pela tela. Linha
   de alíquota não muda de valor: cadastra-se nova vigência.
 
-O schema do `antecipacao.db` é criado sozinho na primeira abertura. Não há
-dependência nova nem variável de ambiente nova.
+O schema do `antecipacao.db` é criado sozinho na primeira abertura e migrado
+sozinho (schema 2 acrescenta o credenciamento da empresa). Não há dependência
+nova nem variável de ambiente nova.
 
 ## Patrimônio (aba 7)
 
@@ -249,7 +256,7 @@ Tudo em `dados_web\` (fora do git):
   Também guarda setores, carteira, obrigações, tarefas, eventos, gerações e
   registros dos resumos por e-mail (spec 013, schema 2).
 - `antecipacao.db` — Antecipação e DIFAL do ICMS-BA: tabela de alíquotas por
-  vigência, empresas e regime, notas, memória de cálculo por item, decisões e
+  vigência, empresas (regime e credenciamento), notas, memória de cálculo por item, decisões e
   a trilha do domínio (append-only, protegida por trigger)
 - `antecipacao\origens\<sha256>.xml` — os XML das notas importadas, imutáveis,
   nomeados pelo hash do conteúdo (fonte da memória de cálculo e do DANFE)

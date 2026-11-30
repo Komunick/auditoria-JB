@@ -43,14 +43,16 @@ def levanta(funcao, codigo: str, msg: str):
 TABELA = ab.TabelaAliquotas(ab.aliquotas_iniciais())
 POR_DENTRO = ab.validar_parametros(ab.METODO_POR_DENTRO, presuncao=True)
 SEM_PRESUNCAO = ab.validar_parametros(ab.METODO_POR_DENTRO)
-SIMPLES = ab.validar_parametros(ab.METODO_DIFERENCA, presuncao=True)
+DIF_SIMPLES = ab.validar_parametros(ab.METODO_DIFERENCA, presuncao=True)
+DIF_ALIQUOTAS = ab.validar_parametros(ab.METODO_DIFERENCA_ALIQUOTAS,
+                                      presuncao=True)
 
 
 def avaliar(xml: bytes, parametros=POR_DENTRO, finalidade="revenda",
-            tabela=TABELA, indice=0) -> dict:
+            tabela=TABELA, indice=0, regime="") -> dict:
     nota = ler_nfe(xml)
     return ab.avaliar_item(nota.itens[indice], nota, parametros, tabela,
-                           finalidade)
+                           finalidade, regime)
 
 
 def codigos(resultado: dict, tipo: str | None = None) -> set[str]:
@@ -58,11 +60,14 @@ def codigos(resultado: dict, tipo: str | None = None) -> set[str]:
             if tipo is None or p["tipo"] == tipo}
 
 
-def exato(valor: str, credito: str, aliquota: str, metodo: str) -> Decimal:
+def exato(valor: str, credito: str, aliquota: str, metodo: str,
+          interestadual: str = "7") -> Decimal:
     """A mesma conta com fracoes exatas, arredondada so no fim."""
     v, c, a = Fraction(valor), Fraction(credito), Fraction(aliquota) / 100
     if metodo == ab.METODO_POR_DENTRO:
         resultado = (v - c) / (1 - a) * a - c
+    elif metodo == ab.METODO_DIFERENCA_ALIQUOTAS:
+        resultado = (v - c) / (1 - a) * (a - Fraction(interestadual) / 100)
     else:
         resultado = v * a - c
     return D(resultado.numerator) .__truediv__(D(resultado.denominator)) \
@@ -130,14 +135,76 @@ def main() -> int:
     reducao = ab.reducao_simulada(total, D("20"))
     checar((reducao, total - reducao) == (D("754.00"), D("3016.00")), reducao)
 
-    # A memoria mostra quanto daria pelo OUTRO metodo (pendencia P-01).
+    # A memoria mostra quanto daria pelos OUTROS metodos (P-01).
     r = avaliar(fab.nota_sp_com_destaque())
-    checar(r["memoria"]["comparativo"] == {
-        "metodo": ab.METODO_DIFERENCA, "a_recolher": "135.00"},
-        r["memoria"]["comparativo"])
-    r = avaliar(fab.nota_sp_com_destaque(), SIMPLES)
+    checar(r["memoria"]["comparativos"] == [
+        {"metodo": ab.METODO_DIFERENCA_ALIQUOTAS, "a_recolher": "157.92"},
+        {"metodo": ab.METODO_DIFERENCA, "a_recolher": "135.00"}],
+        r["memoria"]["comparativos"])
+    r = avaliar(fab.nota_sp_com_destaque(), DIF_SIMPLES)
     checar(r["a_recolher"] == D("135.00"), r["a_recolher"])
-    checar(r["memoria"]["comparativo"]["a_recolher"] == "169.81", r["memoria"])
+    checar({c["metodo"]: c["a_recolher"] for c in r["memoria"]["comparativos"]}
+           == {ab.METODO_DIFERENCA_ALIQUOTAS: "157.92",
+               ab.METODO_POR_DENTRO: "169.81"}, r["memoria"])
+
+    # ------------------------------------------------------------------
+    # Diferenca de aliquotas sobre a base por dentro (resposta do Fiscal a
+    # P-01, 27/11/2026, para empresa do Simples Nacional):
+    # (1.000 - 70) / 0,795 = 1.169,81; 1.169,81 x (20,5% - 7%) = 157,92.
+    c = ab.calcular(D("1000"), D("70"), D("20.5"),
+                    ab.METODO_DIFERENCA_ALIQUOTAS, D("7"))
+    checar((c.base_calculo, c.icms_interno, c.aliquota_aplicada, c.a_recolher)
+           == (D("1169.81"), D("239.81"), D("13.5"), D("157.92")), c)
+    levanta(lambda: ab.calcular(D("1000"), D("70"), D("20.5"),
+                                ab.METODO_DIFERENCA_ALIQUOTAS),
+            ab.P_SEM_ALIQUOTA_INTERESTADUAL, "diferenca sem interestadual")
+    # Os tres exemplos da Fonte A por esta conta (destacada ou presumida).
+    for xml, esperado, aplicada in (
+            (fab.nota_sp_com_destaque(), "157.92", "13.5"),
+            (fab.nota_go_sem_destaque(), "94.09", "8.5"),
+            (fab.nota_importado_sem_destaque(), "199.25", "16.5")):
+        r = avaliar(xml, DIF_ALIQUOTAS)
+        checar(r["a_recolher"] == D(esperado)
+               and r["memoria"]["aliquota_aplicada"] == aplicada,
+               f"diferenca de aliquotas: {r['a_recolher']} {r['memoria']}")
+    # Aliquota destacada diferente da de referencia: a conta usa a da nota.
+    xml = fab.xml_nfe([fab.item(p_icms="12.00", v_icms="120.00")], uf="SP")
+    r = avaliar(xml, DIF_ALIQUOTAS)
+    checar(ab.P_ALIQUOTA_DIVERGENTE in codigos(r, ab.DECISAO)
+           and r["memoria"]["aliquota_aplicada"] == "8.5"
+           and r["a_recolher"] == exato("1000", "120", "20.5",
+                                        ab.METODO_DIFERENCA_ALIQUOTAS, "12"),
+           r["memoria"])
+
+    # Metodo x regime da empresa: aviso, nunca bloqueio.
+    r = avaliar(fab.nota_sp_com_destaque(), POR_DENTRO,
+                regime=ab.REGIME_SIMPLES)
+    checar(ab.P_METODO_REGIME in codigos(r, ab.AVISO)
+           and ab.decisao_automatica(r["pendencias"], r["a_recolher"])
+           == ab.DECISAO_CALCULAR, r["pendencias"])
+    r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS,
+                regime=ab.REGIME_SIMPLES)
+    checar(ab.P_METODO_REGIME not in codigos(r), r["pendencias"])
+    r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS, regime="outro")
+    checar(ab.P_METODO_REGIME in codigos(r, ab.AVISO), r["pendencias"])
+    r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS)
+    checar(ab.P_METODO_REGIME not in codigos(r), "sem regime, sem aviso")
+
+    # P-05: ativo imobilizado de ME/EPP (Simples) sai do calculo com motivo;
+    # uso e consumo e' calculado; ativo de outro regime tambem.
+    r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS, finalidade="ativo",
+                regime=ab.REGIME_SIMPLES)
+    checar(ab.P_DISPENSA_ATIVO in codigos(r)
+           and ab.decisao_automatica(r["pendencias"], r["a_recolher"])
+           == ab.DECISAO_EXCLUIR
+           and "272" in ab.motivo_automatico(r["pendencias"]), r["pendencias"])
+    for finalidade, regime in (("ativo", "outro"), ("ativo", ""),
+                               ("uso_consumo", ab.REGIME_SIMPLES)):
+        r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS,
+                    finalidade=finalidade, regime=regime)
+        checar(ab.P_DISPENSA_ATIVO not in codigos(r)
+               and ab.decisao_automatica(r["pendencias"], r["a_recolher"])
+               == ab.DECISAO_CALCULAR, f"{finalidade}/{regime}: {r['pendencias']}")
 
     # ------------------------------------------------------------------
     # Precisao: arredonda so no fim (conferido com fracoes exatas)
@@ -147,27 +214,29 @@ def main() -> int:
                            ("0.07", "0.00"), ("457.13", "54.86"),
                            ("999.99", "40.00"), ("12.35", "0.86")):
         for metodo in ab.METODOS:
-            c = ab.calcular(D(valor), D(credito), D("20.5"), metodo)
+            c = ab.calcular(D(valor), D(credito), D("20.5"), metodo, D("7"))
             esperado = exato(valor, credito, "20.5", metodo)
             checar(c.a_recolher == esperado,
                    f"{metodo} {valor}/{credito}: {c.a_recolher} != {esperado}")
 
-    # Credito de referencia: e' intermediario e NAO e' arredondado antes da
-    # conta. Nestes casos, arredondar o credito primeiro muda o centavo final
-    # (R$ 10,08 a 4% e R$ 10,22 a 7%, achados por varredura).
-    for valor, uf, orig, certo, torto in (
-            ("10.08", "SP", "1", "2.09", "2.10"),
-            ("10.22", "SP", "0", "1.74", "1.73")):
+    # Credito presumido: arredondado a centavos (meio para cima) ANTES da
+    # conta (resposta do Fiscal a P-08, 27/11/2026). Nestes casos isso muda o
+    # centavo final (R$ 10,08 a 4% e R$ 10,22 a 7%, achados por varredura).
+    for valor, uf, orig, certo, sem_arredondar in (
+            ("10.08", "SP", "1", "2.10", "2.09"),
+            ("10.22", "SP", "0", "1.73", "1.74")):
         xml = fab.xml_nfe([fab.item(v_prod=valor, grupo="ICMSSN102", cst="102",
                                     orig=orig)], uf=uf, crt="1")
         r = avaliar(xml)
         aliquota = r["memoria"]["aliquota_interestadual"]
-        credito_exato = Fraction(valor) * Fraction(aliquota) / 100
-        esperado = exato(valor, str(credito_exato), "20.5", ab.METODO_POR_DENTRO)
+        credito = (D(valor) * D(aliquota) / 100).quantize(
+            D("0.01"), rounding=ROUND_HALF_UP)
+        esperado = exato(valor, str(credito), "20.5", ab.METODO_POR_DENTRO)
         checar(str(esperado) == certo, f"conferencia da amostra: {esperado}")
+        checar(r["memoria"]["credito"] == str(credito), r["memoria"])
         checar(r["a_recolher"] == D(certo),
-               f"{valor} a {aliquota}%: {r['a_recolher']} (com o credito "
-               f"arredondado antes daria {torto})")
+               f"{valor} a {aliquota}%: {r['a_recolher']} (sem arredondar o "
+               f"credito daria {sem_arredondar})")
 
     # Meio centavo exato sobe: R$ 1,00 x 20,5% = 0,205 -> 0,21 (e nao 0,20).
     checar(ab.calcular(D("1.00"), D("0"), D("20.5"), ab.METODO_DIFERENCA)
@@ -405,7 +474,11 @@ def main() -> int:
     checar(sim["tipo_credito"] == ab.CREDITO_CALCULADO
            and sim["credito"] == "120.00"
            and sim["metodos"][ab.METODO_POR_DENTRO]["a_recolher"] == "106.92"
-           and sim["metodos"][ab.METODO_DIFERENCA]["a_recolher"] == "85.00", sim)
+           and sim["metodos"][ab.METODO_DIFERENCA]["a_recolher"] == "85.00"
+           and sim["metodos"][ab.METODO_DIFERENCA_ALIQUOTAS]["a_recolher"]
+           == "94.09"
+           and sim["metodos"][ab.METODO_DIFERENCA_ALIQUOTAS]["aliquota_aplicada"]
+           == "8.5", sim)
     sim = ab.simular(valor_operacao="1000", uf_origem="SP", icms_destacado="70",
                      quando=date(2026, 10, 5), tabela=TABELA)
     checar(sim["tipo_credito"] == ab.CREDITO_DESTACADO

@@ -130,6 +130,7 @@ def _nota_json(linha: dict) -> dict:
         "regime": linha.get("regime") or "",
         "regime_rotulo": ab.REGIMES.get(linha.get("regime") or "",
                                         "Não informado"),
+        "credenciada": bool(linha.get("credenciada")),
         "valor_total": dinheiro(linha["valor_total"]),
         "a_recolher": dinheiro(linha["a_recolher"]),
         "itens": linha.get("itens") if isinstance(linha.get("itens"), int) else None,
@@ -242,6 +243,7 @@ def listar_empresas(usuario: Usuario = Depends(
     return {"itens": [{
         "cnpj": e["cnpj"], "nome": e["nome"], "regime": e["regime"],
         "regime_rotulo": ab.REGIMES.get(e["regime"], "Não informado"),
+        "credenciada": bool(e["credenciada"]),
         "notas": e["notas"]} for e in empresas]}
 
 
@@ -252,6 +254,7 @@ def resumo(cnpj: str = "", competencia: str = "",
     return {"itens": [{
         "cnpj": l["cnpj_dest"], "nome": l["nome"], "regime": l["regime"],
         "regime_rotulo": ab.REGIMES.get(l["regime"], "Não informado"),
+        "credenciada": l["credenciada"],
         "competencia": l["competencia"], "notas": l["notas"],
         "aprovadas": l["aprovadas"],
         "itens_pendentes": l["itens_pendentes"], "itens_fora": l["itens_fora"],
@@ -493,6 +496,7 @@ class MotivoEntrada(BaseModel):
 
 class RegimeEntrada(BaseModel):
     regime: str
+    credenciada: bool | None = None
 
 
 @router.put("/notas/{nota_id}")
@@ -563,11 +567,14 @@ def definir_regime(cnpj: str, entrada: RegimeEntrada, request: Request,
                    usuario: Usuario = Depends(
                        acesso("antecipacao.revisar"))) -> dict:
     empresa = _executar(
-        lambda s: s.definir_regime(cnpj, entrada.regime, **_quem(usuario)),
+        lambda s: s.definir_regime(cnpj, entrada.regime,
+                                   credenciada=entrada.credenciada,
+                                   **_quem(usuario)),
         request, f"empresa {ab.so_digitos(cnpj)[:14]}: regime")
     return {"cnpj": empresa["cnpj"], "nome": empresa["nome"],
             "regime": empresa["regime"],
-            "regime_rotulo": ab.REGIMES.get(empresa["regime"], "Não informado")}
+            "regime_rotulo": ab.REGIMES.get(empresa["regime"], "Não informado"),
+            "credenciada": bool(empresa["credenciada"])}
 
 
 # ----------------------------------------------------------------------

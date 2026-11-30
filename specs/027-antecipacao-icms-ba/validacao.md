@@ -70,16 +70,75 @@ merge. Mesmo ambiente.
 A tela de celular passou a ser conferida (390 px); a tabela de notas rola na
 horizontal dentro do próprio quadro.
 
+## Respostas do Fiscal implementadas (27/11/2026)
+
+Base: a branch depois do merge com o redesign (`08dcacf`). Mesmo ambiente.
+
+| Critério | Verificação | Resultado |
+|---|---|---|
+| Suíte | 118 scripts `tests/test_*.py` | 116 OK, 2 pulados (Firebird), 0 falhas |
+| CA-01 e CA-02 continuam | `test_antecipacao_ba.py` | Passou: 169,81, 106,92 e 207,55 por dentro; protótipo 3.770,00 |
+| CA-11 diferença de alíquotas | núcleo, banco e API | Passou: 157,92 (13,5%); Fonte A por ela: 157,92, 94,09 e 199,25; alíquota destacada divergente usa a da nota |
+| CA-12 crédito presumido arredondado | núcleo | Passou: R$ 10,08 a 4% dá 2,10 e R$ 10,22 a 7% dá 1,73 (sem arredondar, 2,09 e 1,74) |
+| CA-13 ativo do Simples | núcleo e banco | Passou: sai do cálculo com o motivo do art. 272 e volta ao cálculo se o regime mudar para "outro" |
+| CA-14 redução e credenciamento | banco e API | Passou: sem credenciamento não há redução; com ele, 67,92 sobre 339,62 |
+| Troca de regime | banco e API | Passou: notas em revisão recalculadas; quem tinha a revision antiga recebe 409 |
+| Banco do schema 1 | banco | Passou: abre e ganha a coluna do credenciamento |
+
+Seis alterações erradas foram aplicadas às regras novas, uma por vez, e os
+testes rodados em seguida. As seis foram detectadas:
+
+1. crédito presumido sem arredondar;
+2. diferença de alíquotas com a alíquota de referência no lugar da destacada;
+3. diferença de alíquotas abatendo o crédito (a conta da Fonte A);
+4. ativo do Simples sem a dispensa;
+5. redução sem exigir o credenciamento;
+6. troca de regime sem recalcular as notas em revisão.
+
+## Conferência com notas reais (27/11/2026)
+
+Quatro notas reais de clientes, de AL, SP, PE e RJ, com 88 itens, recebidas
+primeiro em PDF (DANFE) e depois em XML. Os arquivos ficam fora do Git; o
+banco usado foi descartável, numa pasta temporária.
+
+| | Resultado |
+|---|---|
+| Leitura do XML | as quatro notas importadas; produtos, outras despesas, IPI, ICMS e total de cada uma conferem com o DANFE |
+| Duplicidade | reimportar cada XML volta "já importada" e não altera nada |
+| 3 notas com ICMS destacado (71 itens) | nenhuma pendência; alíquota destacada (4%, 7% ou 12%) igual à de referência em todos, inclusive mercadoria de origem 1 a 4%; os 71 propostos para cálculo |
+| 1 nota de fornecedor do Simples (17 itens, CSOSN 400, sem destaque) | com a presunção ligada, todos têm valor e pedem decisão por "isento ou não tributado" (pergunta em aberto para o Fiscal) |
+
+Soma das quatro notas por método, com o crédito presumido arredondado a
+centavos (P-08):
+
+| Método | Soma |
+|---|---|
+| Base por dentro (Fonte A) | R$ 1.900,37 |
+| Diferença de alíquotas (resposta da P-01) | R$ 1.761,17 |
+| Diferença simples (Fonte B) | R$ 1.510,82 |
+
+## Tela depois das respostas
+
+Chromium sem interface gráfica, servidor local (127.0.0.1) com banco
+descartável e os quatro XML reais, importados pela tela:
+
+- a importação sugere a diferença de alíquotas e vem com o crédito presumido
+  marcado; os valores por nota batem com a tabela acima;
+- regime e "credenciada na SEFAZ-BA" salvos pela nota; os totais mostram o
+  credenciamento;
+- a calculadora mostra os três métodos lado a lado (157,92; 169,81; 135,00
+  no exemplo de R$ 1.000,00);
+- a memória mostra "base × 13,5%" e os outros dois métodos;
+- em 390 px o seletor de método empurrava a página 112 px para o lado; corrigido
+  no CSS (o seletor encolhe com a tela), sem rolagem horizontal depois;
+- nenhum erro de JavaScript.
+
 ## Não testado
 
-- **XML reais.** Tudo foi feito com XML sintético. Notas reais têm variações de
-  leiaute (grupos de ICMS menos comuns, vários itens com rateio de frete,
-  notas com IPI) que precisam de uma conferência com arquivos de clientes,
-  fora do Git, antes do uso.
-- **Correção fiscal da regra.** Os testes provam que o programa faz as contas
-  pedidas nos dois documentos, não que elas são as devidas. Isso é a
-  homologação da equipe fiscal (P-01 a P-08).
 - **Volume.** Não houve medição com centenas de notas grandes num envio.
+- **Correção fiscal da regra.** Os testes provam que o programa faz as contas
+  que o Fiscal respondeu, não que elas são as devidas. A diferença de
+  alíquotas foi confirmada para empresa do Simples; para outro regime, não.
 - **Navegador do usuário.** A conferência foi em Chromium; não houve teste em
   outro navegador nem em celular de verdade (só na largura de 390 px).
 - **Servidor de produção.** Nada foi implantado.

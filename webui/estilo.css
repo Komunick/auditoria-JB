@@ -1344,3 +1344,9 @@ label.permissao input { margin-top: 3px; }
 #aba-antecipacao .conc-bloco h3.pat-titulo { margin-top: 22px; }
 .conc-bloco table.ant-itens td.ant-situacao { font-family: var(--fonte-ui); font-size: 12.5px; }
 #aba-antecipacao td button { font-family: var(--fonte-ui); }
+/* Nomes de metodo longos: o select encolhe com a tela em vez de empurrar a
+   pagina para o lado (390 px). */
+#aba-antecipacao .linha-form label { max-width: 100%; }
+#aba-antecipacao .linha-form select { max-width: 100%; }
+/* Comparativo de metodo: uma linha por metodo, sem quebrar no meio. */
+.ant-itens .ant-comp { white-space: nowrap; }

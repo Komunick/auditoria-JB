@@ -58,10 +58,28 @@ repositório. Evidências em `validacao.md`.
 - [x] A022 Suíte completa e conferência no navegador (desktop e celular,
   temas claro e escuro).
 
+## Fase 7 — Respostas da equipe fiscal (27/11/2026)
+
+Respostas registradas na spec; P-01 e P-08 confirmadas no mesmo dia.
+
+- [x] A023 P-01: diferença de alíquotas sobre a base por dentro como terceiro
+  método e sugestão da importação; aviso de método por regime.
+- [x] A024 P-02: crédito presumido ligado por padrão na importação.
+- [x] A025 P-04: "credenciada na SEFAZ-BA" no cadastro da empresa (schema 2);
+  redução simulada só para Simples Nacional credenciada.
+- [x] A026 P-05: ativo imobilizado de empresa do Simples fora do cálculo, com o
+  motivo do art. 272; troca de regime recalcula as notas em revisão.
+- [x] A027 P-08: crédito presumido arredondado a centavos antes da conta.
+- [x] A028 Testes das três camadas, mutação das regras novas, XML reais e tela
+  (desktop e 390 px).
+
 ## Pendente (não é desta entrega)
 
 - [ ] A015 Homologação pela equipe fiscal da JB: P-01 a P-08 da spec.
+  Respostas recebidas e implementadas em 27/11/2026. Em aberto: método para
+  empresa fora do Simples e CSOSN 400 pedindo decisão.
 - [ ] A016 Decisão sobre antecipação total/ST (P-09) e consulta à SEFAZ pela
   chave (P-10).
-- [ ] A017 Conferência com XML reais de clientes, fora do Git.
+- [x] A017 Conferência com XML reais de clientes, fora do Git (4 notas,
+  27/11/2026; ver validacao.md).
 - [ ] A018 Deploy e concessão das permissões, pelo dono.

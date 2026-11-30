@@ -24,17 +24,29 @@ from ..core.planilha_segura import (cnpj_formatado, escrever_cabecalho,
 from .antecipacao_store import ESTADOS
 
 AVISO_HOMOLOGACAO = (
-    "Cálculo de apoio à conferência. Método, enquadramento e crédito de "
-    "referência dependem da homologação da equipe fiscal; o crédito de "
-    "referência não é crédito escritural do Simples Nacional.")
+    "Cálculo de apoio à conferência. Para empresa do Simples Nacional o "
+    "Fiscal confirmou a diferença de alíquotas sobre a base por dentro; "
+    "para outro regime o método não foi confirmado. O crédito presumido não "
+    "é crédito escritural do Simples Nacional.")
 AVISO_REDUCAO = (
-    "A redução é simulação: a elegibilidade (art. 274 do RICMS/BA) e o "
-    "pagamento até o vencimento não são verificados pelo sistema.")
+    "A redução é simulação, só para empresa do Simples Nacional marcada como "
+    "credenciada na SEFAZ-BA. O credenciamento é informado por uma pessoa; o "
+    "sistema não consulta a SEFAZ nem verifica o pagamento até o dia 25 "
+    "(arts. 274 e 332 do RICMS/BA).")
 
 
 def _centavos_texto(texto) -> int | None:
     valor = ab.para_decimal(texto)
     return ab.centavos(valor) if valor is not None else None
+
+
+def _brl(texto) -> str:
+    """'1234.5' -> 'R$ 1.234,50' (texto da coluna de comparativos)."""
+    valor = ab.para_decimal(texto)
+    if valor is None:
+        return "—"
+    inteiro, _, decimais = f"{ab.arredondar(valor):,.2f}".partition(".")
+    return f"R$ {inteiro.replace(',', '.')},{decimais}"
 
 
 def _percentual(aba, linha: int, coluna: int, texto) -> None:
@@ -74,12 +86,15 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         "CST/CSOSN", "Finalidade", "Método", "Valor da operação",
         "Alíq. interestadual", "Tipo de crédito", "Crédito", "Alíq. interna",
         "Divisor", "Base de cálculo", "ICMS interno", "A recolher",
-        "Pelo outro método", "Decisão", "Motivo da decisão", "Decidido por",
+        "Pelos outros métodos", "Decisão", "Motivo da decisão", "Decidido por",
         "Pendências e avisos", "Situação da nota"])
     linha = 2
     for item in itens:
         memoria = item["memoria"]
-        comparativo = memoria.get("comparativo") or {}
+        comparativos = " | ".join(
+            f"{ab.METODOS.get(c['metodo'], c['metodo'])}: "
+            + (_brl(c["a_recolher"]) if c.get("a_recolher") is not None else "—")
+            for c in memoria.get("comparativos") or [])
         valores = [
             _competencia_br(item["competencia"]), item["nome_dest"],
             cnpj_formatado(item["cnpj_dest"]),
@@ -102,7 +117,7 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_moeda(aba, linha, 22, _centavos_texto(memoria.get("base_calculo")))
         escrever_moeda(aba, linha, 23, _centavos_texto(memoria.get("icms_interno")))
         escrever_moeda(aba, linha, 24, item["a_recolher"])
-        escrever_moeda(aba, linha, 25, _centavos_texto(comparativo.get("a_recolher")))
+        escrever_texto(aba, linha, 25, comparativos)
         escrever_texto(aba, linha, 26,
                        ab.DECISOES.get(item["decisao"], "Aguardando decisão"))
         escrever_texto(aba, linha, 27, item["decisao_motivo"])
@@ -127,7 +142,9 @@ def gerar_apuracao(destino: str, *, itens: list[dict], totais: list[dict],
         escrever_texto(resumo, linha, 2, total["nome"])
         escrever_texto(resumo, linha, 3, cnpj_formatado(total["cnpj_dest"]))
         escrever_texto(resumo, linha, 4,
-                       ab.REGIMES.get(total["regime"], "Não informado"))
+                       ab.REGIMES.get(total["regime"], "Não informado")
+                       + (" · credenciada na SEFAZ-BA"
+                          if total.get("credenciada") else ""))
         resumo.cell(row=linha, column=5).value = total["notas"]
         resumo.cell(row=linha, column=6).value = total["aprovadas"]
         escrever_moeda(resumo, linha, 7, total["aprovado"])
