@@ -471,6 +471,7 @@ definida devem permanecer inativos até a configuração pelo escritório.
 .\.venv\Scripts\python.exe tests\test_antecipacao_total.py # antecipacao total (ST com MVA): exemplo do Fiscal, tabela de MVA, totais e web
 .\.venv\Scripts\python.exe tests\test_nfe_distribuicao.py  # busca na SEFAZ pela chave: pedido, resposta, certificado e cliente (SEFAZ falsa)
 .\.venv\Scripts\python.exe tests\test_web_antecipacao_sefaz.py # busca pela chave na web: acesso, limites e sigilo
+.\.venv\Scripts\python.exe tests\test_tour_ui.py           # aviso de novidade na Central e tour da aba 11 (usa Node)
 
 # Emissao de NFS-e (aba 8): nucleo, banco e saidas
 .\.venv\Scripts\python.exe tests\test_documentos_br.py    # CPF, CNPJ, decimal e pacote xlsx compartilhados

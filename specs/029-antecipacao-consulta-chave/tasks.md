@@ -44,7 +44,14 @@ repositório. Evidências em `validacao.md`.
 - [ ] B012 Uma consulta real, com certificado de cliente, em produção: só com
   autorização da JB e do dono. Nada desta entrega falou com a SEFAZ.
 - [ ] B013 Decisão da JB sobre registrar a ciência da operação (P-01).
-- [ ] B014 Deploy, variável de ambiente e concessão da permissão, pelo dono.
+- [x] B014 Deploy automático concluído em 30/11/2026, 14:31 UTC (`main` em
+  `cdcc8eb`, PR #55): na VM, 118 testes aprovados, 2 pulados (Firebird) e 1 não
+  aplicável; site conferido contra a `main`. Busca ligada em produção no
+  mesmo dia, pelo drop-in `50-nfe-dfe.conf` do serviço
+  (`AUDITORIA_NFE_DFE_AMBIENTE=producao`). A VM confia na cadeia do servidor
+  da SEFAZ: não foi preciso `AUDITORIA_NFE_DFE_CA_EXTRA`. O drop-in não está
+  na lista de arquivos que o deploy automático copia no backup.
+- [ ] B016 Concessão de `antecipacao.consultar_sefaz`, pelo administrador.
 - [x] B015 PR #53. Merge na `dev`, promoção para a `main` e ativação da busca em
   produção (`AUDITORIA_NFE_DFE_AMBIENTE=producao`) autorizados pela direção em
   30/11/2026; sem Linear. A primeira consulta real continua sem ter sido feita.

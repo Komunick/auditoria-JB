@@ -106,6 +106,7 @@ function montarInicio(container) {
       </div>
     </section>
 
+    <div id="inicio-novidades"></div>
     <div id="inicio-central"></div>
     ${ferramentas.length ? `
       <div class="secao-titulo">
@@ -159,6 +160,11 @@ function montarInicio(container) {
       area.querySelector(".atalhos").appendChild(cartao);
     }
   }
+  /* Ferramenta nova liberada para a pessoa: aviso com o tour (spec 031).
+     Reconfere ao voltar para o Início, porque o tour concluído dispensa. */
+  const novidades = container.querySelector("#inicio-novidades");
+  Novidades.montar(novidades);
+  document.addEventListener("inicio:abrir", () => Novidades.montar(novidades));
   CentralUI.montar(container.querySelector("#inicio-central"));
 }
 

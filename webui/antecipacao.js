@@ -10,6 +10,80 @@
 
 "use strict";
 
+/* Tour da ferramenta (spec 031). Cada passo abre a subtela certa e aponta um
+   elemento; `alvo` é uma lista em ordem de preferência, porque parte da tela
+   depende de permissão ou de haver uma nota aberta. O tour só navega: não
+   grava nem envia nada. */
+const _subtelaAntecipacao = (nome) => () => {
+  const botao = document.querySelector(`#ant-subtelas button[data-sub="${nome}"]`);
+  if (botao && !botao.classList.contains("ativa")) botao.click();
+};
+const TOUR_ANTECIPACAO = [
+  { titulo: "Antecipação ICMS-BA",
+    texto: "Esta ferramenta calcula o ICMS a recolher para a Bahia nas compras de "
+      + "fora do estado, nota por nota, e guarda a memória de cálculo de cada produto. "
+      + "Ela fica no menu, no grupo Fiscal & Emissão.",
+    alvo: ['.abas button[data-aba="antecipacao"]', "#aba-antecipacao h2"],
+    antes: _subtelaAntecipacao("notas") },
+  { titulo: "Cinco partes",
+    texto: "Notas (revisão e aprovação), Importar, Totais por empresa, Calculadora e "
+      + "Alíquotas e parâmetros. O caminho normal é importar, revisar e conferir os totais.",
+    alvo: ["#ant-subtelas"],
+    antes: _subtelaAntecipacao("notas") },
+  { titulo: "1. Traga as notas",
+    texto: "Envie um ou vários XML de NF-e de uma vez. Escolha o método de cálculo e a "
+      + "finalidade da compra. Sem ICMS destacado na nota, o crédito é presumido pela "
+      + "alíquota da tabela. A mesma nota nunca entra duas vezes.",
+    alvo: ["#ant-importar-area", "#ant-sub-importar"],
+    antes: _subtelaAntecipacao("importar") },
+  { titulo: "Ou comece pelas chaves",
+    texto: "Cole as chaves de acesso para saber quais notas já entraram e de quais falta "
+      + "o XML. Com a busca na SEFAZ e o certificado A1 da empresa, o sistema traz a "
+      + "nota; se a empresa ainda não registrou a ciência da operação, a SEFAZ devolve "
+      + "só o resumo e nada é importado.",
+    alvo: ["#ant-chaves", "#ant-sub-importar"],
+    antes: _subtelaAntecipacao("importar") },
+  { titulo: "2. Revise cada nota",
+    texto: "Toda nota nasce em revisão. Clique em uma nota para ver os produtos por CFOP "
+      + "e alíquota e a memória de cálculo de cada item. Item com exceção (ST, isenção, "
+      + "dado faltante) espera a sua decisão, com o motivo.",
+    alvo: ["#ant-lista", "#ant-sub-notas"],
+    antes: _subtelaAntecipacao("notas") },
+  { titulo: "Dentro da nota",
+    texto: "Defina a finalidade e a modalidade dos itens (antecipação parcial ou "
+      + "antecipação total, com MVA), informe o regime da empresa e aprove. Só nota "
+      + "aprovada entra no valor a recolher.",
+    alvo: ["#ant-lote", "#ant-detalhe", "#ant-lista"],
+    antes: _subtelaAntecipacao("notas") },
+  { titulo: "3. Confira os totais",
+    texto: "Valores por empresa e competência, com a antecipação total separada. A "
+      + "redução de 20% é só uma simulação. A planilha exportada leva a memória completa.",
+    alvo: ["#ant-totais", "#ant-sub-totais"],
+    antes: _subtelaAntecipacao("totais") },
+  { titulo: "Calculadora",
+    texto: "Para conferir um valor avulso sem gravar nada: informe o valor da operação e "
+      + "a origem e veja o resultado pelos métodos de cálculo.",
+    alvo: ["#ant-sub-calculadora"],
+    antes: _subtelaAntecipacao("calculadora") },
+  { titulo: "Alíquotas e MVA",
+    texto: "As alíquotas e as MVA ficam em tabelas por vigência, com a base legal. A "
+      + "tabela de MVA começa vazia: sem MVA cadastrada ou informada no item, a "
+      + "antecipação total fica sem cálculo.",
+    alvo: ["#ant-mva", "#ant-aliquotas", "#ant-sub-tabela"],
+    antes: _subtelaAntecipacao("tabela") },
+];
+
+/* Abre a aba e começa o tour. Concluir dispensa o aviso da Central e volta
+   para a lista de notas. */
+function iniciarTourAntecipacao() {
+  if (!Abas.permitida("antecipacao")) return;
+  Abas.abrir("antecipacao");
+  Tour.iniciar(TOUR_ANTECIPACAO, { aoConcluir: () => {
+    Novidades.dispensar("antecipacao.v1");
+    _subtelaAntecipacao("notas")();
+  } });
+}
+
 Abas.registrar("antecipacao", (container) => {
   container.innerHTML = `
     <div class="caixa">
@@ -20,6 +94,7 @@ Abas.registrar("antecipacao", (container) => {
          <b>em revisão</b>: item com exceção (ST, isenção, redução de base, FCP,
          dado faltante) só entra na soma depois que alguém decide.</p>
       <p class="dica aviso" id="ant-aviso"></p>
+      <p><button id="ant-tour" type="button">Como usar esta ferramenta</button></p>
       <p id="ant-status" class="status" role="status"></p>
     </div>
 
@@ -297,6 +372,7 @@ Abas.registrar("antecipacao", (container) => {
     </div>`;
 
   const $ = (id) => document.getElementById(id);
+  $("ant-tour").addEventListener("click", iniciarTourAntecipacao);
   const pode = {
     importar: Sessao.pode("antecipacao.importar"),
     revisar: Sessao.pode("antecipacao.revisar"),
