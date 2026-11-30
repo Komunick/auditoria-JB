@@ -38,18 +38,26 @@ UF_DESTINO = "BA"
 # ----------------------------------------------------------------------
 # Catalogos
 
+METODO_PARCIAL = "antecipacao_parcial"
 METODO_POR_DENTRO = "por_dentro"
 METODO_DIFERENCA = "diferenca_simples"
 METODO_DIFERENCA_ALIQUOTAS = "diferenca_aliquotas"
+# Os dois tipos de calculo em uso (Fiscal, 30/11/2026): a antecipacao parcial
+# nao tem a divisao por 0,795; o DIFAL tem.
 METODOS = {
+    METODO_PARCIAL:
+        "Antecipação parcial (valor da nota × diferença de alíquotas)",
     METODO_DIFERENCA_ALIQUOTAS:
-        "Diferença de alíquotas sobre a base por dentro (Fiscal, 27/11/2026)",
+        "DIFAL (base por dentro × diferença de alíquotas)",
     METODO_POR_DENTRO:
-        "Base por dentro (especificação do Fiscal, v1.0)",
+        "Base por dentro, menos o crédito (antigo)",
     METODO_DIFERENCA:
-        "Alíquota interna sobre o valor da operação, menos o crédito",
+        "Alíquota interna sobre o valor, menos o crédito (antigo)",
 }
-# Metodo confirmado pelo Fiscal para empresa do Simples Nacional (P-01).
+METODOS_EM_USO = (METODO_PARCIAL, METODO_DIFERENCA_ALIQUOTAS)
+METODOS_ANTIGOS = (METODO_POR_DENTRO, METODO_DIFERENCA)
+# DIFAL por dentro: confirmado pelo Fiscal para empresa do Simples Nacional
+# (P-01 da spec 027); para outro regime, nao.
 METODO_DO_SIMPLES = METODO_DIFERENCA_ALIQUOTAS
 
 FINALIDADE_REVENDA = "revenda"
@@ -65,14 +73,31 @@ REGIMES = {
     "outro": "Outro regime",
 }
 
-# Modalidade do item (spec 030). Vazio = antecipacao parcial ou DIFAL, a
-# conta da spec 027. "total" = antecipacao total, ST com MVA.
-MODALIDADE_PARCIAL = ""
+# Modalidade do item. Vazio = segue o tipo de calculo da nota (specs 030 e
+# 032); as outras forcam a conta do item.
+MODALIDADE_NOTA = ""
+MODALIDADE_PARCIAL = "parcial"
+MODALIDADE_DIFAL = "difal"
 MODALIDADE_TOTAL = "total"
 MODALIDADES = {
-    MODALIDADE_PARCIAL: "Antecipação parcial ou DIFAL",
+    MODALIDADE_NOTA: "Conforme a nota",
+    MODALIDADE_PARCIAL: "Antecipação parcial",
+    MODALIDADE_DIFAL: "DIFAL",
     MODALIDADE_TOTAL: "Antecipação total (ST com MVA)",
 }
+# Conta que cada modalidade forca no item.
+METODO_DA_MODALIDADE = {MODALIDADE_PARCIAL: METODO_PARCIAL,
+                        MODALIDADE_DIFAL: METODO_DIFERENCA_ALIQUOTAS}
+
+
+def tipo_do_metodo(metodo: str) -> str:
+    """Parcial ou DIFAL, pelo metodo. Os antigos seguem a fonte de onde
+    vieram: a especificacao do DIFAL (por dentro) e o pedido da antecipacao
+    parcial (diferenca simples)."""
+    return (MODALIDADE_PARCIAL if metodo in (METODO_PARCIAL, METODO_DIFERENCA)
+            else MODALIDADE_DIFAL)
+
+
 # Rotulo, na memoria, da conta da antecipacao total e das duas opcoes de MVA.
 CONTA_TOTAL = "antecipacao_total"
 MVA_AJUSTADA = "mva_ajustada"
@@ -627,6 +652,18 @@ def calcular(valor_operacao: Decimal, credito: Decimal,
     if metodo not in METODOS:
         raise ErroAntecipacao("METODO_INVALIDO", "Método de cálculo desconhecido.")
     fracao = aliquota_interna / CEM
+    if metodo == METODO_PARCIAL:
+        # Fiscal, 30/11/2026: sobre o valor cheio (produtos, IPI, frete...),
+        # sem a divisao por (1 - interna) e sem abater o ICMS destacado.
+        if aliquota_interestadual is None:
+            raise ErroAntecipacao(
+                P_SEM_ALIQUOTA_INTERESTADUAL,
+                "Falta a alíquota interestadual para a antecipação parcial.")
+        aplicada = aliquota_interna - aliquota_interestadual
+        return Calculo(metodo, arredondar(valor_operacao), arredondar(credito),
+                       aliquota_interna, None, None, arredondar(valor_operacao),
+                       arredondar(valor_operacao * fracao),
+                       arredondar(valor_operacao * aplicada / CEM), aplicada)
     if metodo in (METODO_POR_DENTRO, METODO_DIFERENCA_ALIQUOTAS):
         divisor = Decimal(1) - fracao
         if divisor <= 0:
@@ -656,7 +693,8 @@ def calcular(valor_operacao: Decimal, credito: Decimal,
 
 
 def outros_metodos(metodo: str) -> list[str]:
-    return [m for m in METODOS if m != metodo]
+    """Comparativo da memoria: o outro tipo em uso (parcial x DIFAL)."""
+    return [m for m in METODOS_EM_USO if m != metodo]
 
 
 # ----------------------------------------------------------------------
@@ -788,7 +826,7 @@ def valor_da_operacao(item: ItemEntrada, componentes: dict) -> tuple[Decimal | N
 
 def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
                  tabela: TabelaAliquotas, finalidade: str = "",
-                 regime: str = "", *, modalidade: str = MODALIDADE_PARCIAL,
+                 regime: str = "", *, modalidade: str = MODALIDADE_NOTA,
                  tabela_mva: TabelaMva | None = None,
                  mva_informada: Decimal | None = None,
                  mva_ajustar: bool = True) -> dict:
@@ -804,6 +842,9 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
     if modalidade not in MODALIDADES:
         raise ErroAntecipacao("MODALIDADE_INVALIDA", "Modalidade desconhecida.")
     total = modalidade == MODALIDADE_TOTAL
+    # Conta do item: a que a modalidade forca, ou o tipo da nota.
+    metodo = METODO_DA_MODALIDADE.get(modalidade, parametros.metodo)
+    tipo = MODALIDADE_TOTAL if total else tipo_do_metodo(metodo)
     pendencias: list[dict] = []
     quando = nota.dt_emissao
 
@@ -814,18 +855,18 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
             "Ativo imobilizado de ME ou EPP: dispensa do DIFAL (RICMS/BA, "
             "art. 272, I, \"a\", 2). Fica fora do cálculo."))
     if total:
-        pass        # o metodo da nota e' do DIFAL; nao vale para a ST com MVA
-    elif regime == REGIME_SIMPLES and parametros.metodo != METODO_DO_SIMPLES:
+        pass        # o tipo da nota nao vale para a ST com MVA
+    elif metodo in METODOS_ANTIGOS:
         pendencias.append(_pendencia(
             P_METODO_REGIME, AVISO,
-            "Para empresa do Simples Nacional o Fiscal confirmou a diferença "
-            "de alíquotas sobre a base por dentro; esta nota usa outro método."))
-    elif regime and regime != REGIME_SIMPLES \
-            and parametros.metodo == METODO_DO_SIMPLES:
+            "Esta nota usa uma conta antiga. Desde 30/11/2026 o Fiscal usa "
+            "a antecipação parcial (valor × diferença de alíquotas) ou o "
+            "DIFAL (base por dentro): troque o tipo de cálculo da nota."))
+    elif regime and regime != REGIME_SIMPLES and metodo == METODO_DO_SIMPLES:
         pendencias.append(_pendencia(
             P_METODO_REGIME, AVISO,
-            "O Fiscal confirmou a diferença de alíquotas para empresa do "
-            "Simples Nacional; para outro regime o método não foi confirmado."))
+            "O DIFAL por dentro foi confirmado para empresa do Simples "
+            "Nacional; para outro regime a conta não foi confirmada."))
 
     faltando = []
     if len(so_digitos(item.ncm)) != 8:
@@ -956,7 +997,7 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
     # ou a presumida, conforme o caso (resposta da P-01).
     aliq_inter_conta = aliq_credito if aliq_credito is not None else (
         aliq_referencia if credito is not None else None)
-    if (not total and parametros.metodo == METODO_DIFERENCA_ALIQUOTAS
+    if (not total and metodo in (METODO_DIFERENCA_ALIQUOTAS, METODO_PARCIAL)
             and credito is not None and aliq_inter_conta is None):
         pendencias.append(_pendencia(
             P_SEM_ALIQUOTA_INTERESTADUAL, IMPEDE,
@@ -1002,13 +1043,14 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
 
     memoria: dict = {
         "modalidade": modalidade,
+        "tipo": tipo,
         "mva_original": texto_percentual(mva),
         "mva_ajustada": None, "mva_aplicada": None,
         "mva_ajuste": bool(mva_ajustar) if total else None,
         "mva_origem": mva_origem,
         "mva_base_legal": (linha_mva or {}).get("base_legal")
         if mva_origem == "tabela" else None,
-        "metodo": CONTA_TOTAL if total else parametros.metodo,
+        "metodo": CONTA_TOTAL if total else metodo,
         "componentes": {nome: _txt(v) for nome, v in parcelas.items()},
         "valor_operacao": _txt(arredondar(valor)) if valor is not None else None,
         "tipo_credito": tipo_credito,
@@ -1024,10 +1066,11 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
         "comparativos": [],
     }
 
-    def _conta(metodo: str) -> Calculo | None:
-        if metodo == METODO_DIFERENCA_ALIQUOTAS and aliq_inter_conta is None:
+    def _conta(qual: str) -> Calculo | None:
+        if qual in (METODO_DIFERENCA_ALIQUOTAS, METODO_PARCIAL) \
+                and aliq_inter_conta is None:
             return None
-        return calcular(valor, credito, aliq_interna, metodo, aliq_inter_conta)
+        return calcular(valor, credito, aliq_interna, qual, aliq_inter_conta)
 
     def _conta_total(ajustar: bool) -> CalculoTotal | None:
         if ajustar and aliq_inter_conta is None:
@@ -1064,7 +1107,7 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
                         "O resultado é negativo (crédito maior que o ICMS "
                         "interno): não entra na soma."))
     elif valor is not None and credito is not None and aliq_interna is not None:
-        conta = _conta(parametros.metodo) if valor > 0 else None
+        conta = _conta(metodo) if valor > 0 else None
         if valor <= 0:
             pendencias.append(_pendencia(
                 P_VALOR_NEGATIVO, IMPEDE,
@@ -1072,10 +1115,10 @@ def avaliar_item(item: ItemEntrada, nota: NotaEntrada, parametros: Parametros,
         elif conta is not None:
             a_recolher = conta.a_recolher
             comparativos = []
-            for metodo in outros_metodos(parametros.metodo):
-                outra = _conta(metodo)
+            for outro in outros_metodos(metodo):
+                outra = _conta(outro)
                 comparativos.append({
-                    "metodo": metodo,
+                    "metodo": outro,
                     "a_recolher": _txt(outra.a_recolher) if outra else None})
             memoria.update({
                 "divisor": _txt(conta.divisor),
@@ -1174,7 +1217,8 @@ def simular(*, valor_operacao, uf_origem, quando: date, tabela: TabelaAliquotas,
     aliq_interna = Decimal(interna["percentual"])
     metodos = {}
     for metodo in METODOS:
-        if metodo == METODO_DIFERENCA_ALIQUOTAS and aliq_referencia is None:
+        if metodo in (METODO_DIFERENCA_ALIQUOTAS, METODO_PARCIAL) \
+                and aliq_referencia is None:
             metodos[metodo] = None
             continue
         conta = calcular(valor, credito, aliq_interna, metodo, aliq_referencia)
