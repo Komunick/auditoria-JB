@@ -42,3 +42,5 @@ repositório. Evidências em `validacao.md`.
 - [ ] C016 Carga da tabela de MVA pela equipe fiscal.
 - [ ] C017 Conferência com notas reais que tenham produto de ST.
 - [ ] C018 Deploy, pelo dono.
+- [x] C019 PR #54. Merge na `dev` e promoção para a `main` autorizados pela
+  direção em 30/11/2026; sem Linear.
