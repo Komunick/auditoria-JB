@@ -119,6 +119,78 @@ ficam em `dados/nfse/xsd/v1.01` (no Git, sem alteração).
 `Secure`, checagem de Origin/Host, limite de tentativas de login) tem de estar
 no ar — a constituição exige isso para exposição fora da rede interna.
 
+## Antecipação e DIFAL do ICMS-BA (aba 11)
+
+Somente web (spec 027). O administrador libera `aba.antecipacao` e,
+separadamente, `antecipacao.importar`, `.revisar`, `.aprovar`, `.configurar` e
+`.exportar`. Nenhum desses slugs entra no padrão de usuário novo: importar,
+revisar e aprovar são passos de pessoas que podem ser diferentes.
+
+- Entrada: XML de NF-e (vários por envio). A chave de acesso sozinha não traz
+  os produtos; a busca na SEFAZ pela chave é opcional e nasce desligada (ver
+  "Busca na SEFAZ pela chave", abaixo).
+- Toda nota nasce **em revisão**. Item com exceção (ST, isenção, redução de
+  base, FCP, CFOP interno, dado faltante, sem destaque) fica sem decisão até
+  alguém decidir, com motivo. Só nota **aprovada** entra no total a recolher.
+- Três métodos de cálculo convivem. A importação sugere a diferença de
+  alíquotas sobre a base por dentro, confirmada pelo Fiscal em 27/11/2026
+  para empresa do Simples Nacional; a base por dentro (especificação v1.0) e
+  a diferença simples ficam como alternativa e comparativo. O método fica
+  gravado em cada nota. Para empresa de outro regime o método ainda não foi
+  confirmado (`specs/027-antecipacao-icms-ba/spec.md`, respostas P-01 a P-10).
+- Nota sem ICMS destacado: crédito presumido pela alíquota interestadual da
+  tabela, ligado por padrão e arredondado a centavos antes da conta.
+- Regime da empresa e "credenciada na SEFAZ-BA" são informados por quem
+  revisa. A redução simulada de 20% só aparece para empresa do Simples
+  credenciada; ativo imobilizado de empresa do Simples sai do cálculo.
+- A tabela de alíquotas (interna por NCM e vigência; interestadual por UF) é
+  semeada na primeira abertura do `antecipacao.db` e mantida pela tela. Linha
+  de alíquota não muda de valor: cadastra-se nova vigência.
+
+- **Antecipação total (ST com MVA), spec 030.** Quem revisa escolhe a
+  modalidade de cada item: parcial ou DIFAL (o padrão) ou antecipação total.
+  Na total, a conta é a do exemplo do Fiscal: base = valor da operação ×
+  (1 + MVA), ICMS interno menos o crédito, com a MVA ajustada pelo art. 289,
+  §14, do RICMS/BA (ou sem ajuste, se a pessoa assim marcar). A **tabela de
+  MVA começa vazia** e é mantida pela tela, com `antecipacao.configurar`;
+  sem MVA na tabela nem no item, o item fica sem cálculo. O sistema não
+  classifica produto como ST sozinho. Os totais separam a antecipação total,
+  e a redução simulada de 20% não a alcança. Os códigos de receita do DAE
+  (2175 parcial, 1145 total) aparecem só como referência.
+
+O schema do `antecipacao.db` é criado sozinho na primeira abertura e migrado
+sozinho (schema 2 acrescenta o credenciamento da empresa; schema 3, a trilha
+das consultas à SEFAZ; schema 4, a tabela de MVA e a modalidade do item). Não
+há dependência nova.
+
+### Busca na SEFAZ pela chave (spec 029)
+
+Desligada por padrão. Com ela ligada, quem tem `antecipacao.consultar_sefaz` e
+`antecipacao.importar` cola as chaves, envia o certificado A1 (`.pfx` e senha)
+da empresa destinatária e o sistema consulta o Ambiente Nacional da NF-e
+(`NFeDistribuicaoDFe`, consulta por chave). O certificado fica só na memória
+do pedido: não vai para banco, disco nem log.
+
+| Variável | Para quê |
+|---|---|
+| `AUDITORIA_NFE_DFE_AMBIENTE` | `producao` ou `homologacao`. Sem ela, a busca não aparece na tela e a rota responde 409 |
+| `AUDITORIA_NFE_DFE_TIMEOUT` | segundos de espera por resposta (padrão 30, teto 120) |
+| `AUDITORIA_NFE_DFE_CA_EXTRA` | arquivo PEM com a cadeia do servidor da SEFAZ, se ela não estiver no sistema operacional |
+| `AUDITORIA_NFE_DFE_URL` | só para testes; fora de `www1.nfe.fazenda.gov.br` e `hom1.nfe.fazenda.gov.br` o servidor recusa |
+
+O que quem usa precisa saber:
+
+- A SEFAZ só entrega a nota completa ao destinatário que já registrou a
+  ciência da operação. Sem isso vem só o resumo e nada é importado. Este
+  sistema **não** registra manifestação.
+- Só notas dos últimos 90 dias.
+- Limite de 20 consultas por hora para cada CNPJ. O sistema conta o que saiu
+  dele e para antes; outro programa do cliente que use o mesmo serviço gasta a
+  mesma cota. Depois de um bloqueio da SEFAZ (656), o CNPJ fica 1 hora sem
+  consultar.
+- As notas de compra reais só existem em `producao`. A consulta é somente
+  leitura.
+
 ## Patrimônio (aba 7)
 
 Somente web. O administrador libera `aba.patrimonio` e, separadamente,
@@ -224,6 +296,11 @@ Tudo em `dados_web\` (fora do git):
   senhas **cifradas**. A chave fica fora desta pasta (`AUDITORIA_COFRE_CHAVE`)
   Também guarda setores, carteira, obrigações, tarefas, eventos, gerações e
   registros dos resumos por e-mail (spec 013, schema 2).
+- `antecipacao.db` — Antecipação e DIFAL do ICMS-BA: tabela de alíquotas por
+  vigência, empresas (regime e credenciamento), notas, memória de cálculo por item, decisões e
+  a trilha do domínio (append-only, protegida por trigger)
+- `antecipacao\origens\<sha256>.xml` — os XML das notas importadas, imutáveis,
+  nomeados pelo hash do conteúdo (fonte da memória de cálculo e do DANFE)
 - `conciliacao\origens\<sha256>.xlsx` — os relatórios da SEFAZ **originais**,
   imutáveis, nomeados pelo hash do conteúdo. São a evidência de cada número
   exibido: sem eles, a proveniência aponta para o vazio
@@ -240,8 +317,8 @@ uma falha visível. Duas formas seguras:
 1. Parar o `servidor.ps1`, copiar a pasta, subir de novo (mais simples); ou
 2. Com o site no ar, usar a API de backup do SQLite em cada `.db`:
    `.\.venv\Scripts\python.exe -c "import sqlite3; o=sqlite3.connect(r'dados_web\conciliacao.db'); d=sqlite3.connect(r'backup\conciliacao.db'); o.backup(d); d.close(); o.close()"`
-   (o mesmo para `patrimonio.db`, `nfse.db` e `clientes.db`) e copiar `conciliacao\origens\`
-   e `nfse\origens\` normalmente (os arquivos lá nunca mudam depois de
+   (o mesmo para `patrimonio.db`, `nfse.db`, `clientes.db` e `antecipacao.db`) e copiar
+   `conciliacao\origens\`, `nfse\origens\` e `antecipacao\origens\` normalmente (os arquivos lá nunca mudam depois de
    criados).
 
 Backup online automatizado é uma feature à parte; não presuma que a cópia
