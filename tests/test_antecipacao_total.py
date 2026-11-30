@@ -198,7 +198,7 @@ def nucleo() -> None:
            and ab.impede_calculo(r["pendencias"])
            and ab.decisao_automatica(r["pendencias"], r["a_recolher"]) == "", r)
 
-    # CA-10: em antecipacao parcial nada muda; o produto na tabela so avisa.
+    # CA-10: fora da antecipacao total nada muda; o produto na tabela so avisa.
     antes = ab.avaliar_item(nota.itens[0], nota, parametros, aliquotas,
                             "revenda", ab.REGIME_SIMPLES)
     r = avaliar(tabela_mva=mvas)
@@ -251,7 +251,7 @@ def nucleo() -> None:
     checar(codigo(ab.avaliar_item, nota.itens[0], nota, parametros, aliquotas,
                   "revenda", "", modalidade="inventada") == "MODALIDADE_INVALIDA",
            "modalidade desconhecida")
-    checar(ab.CODIGOS_RECEITA[""]["codigo"] == "2175"
+    checar(ab.CODIGOS_RECEITA["parcial"]["codigo"] == "2175"
            and ab.CODIGOS_RECEITA["total"]["codigo"] == "1145", "codigos de receita")
 
 
@@ -262,7 +262,8 @@ def banco() -> None:
     caminho = os.path.join(_TMP, "total.db")
     store = AntecipacaoStore(caminho)
     checar(store.mvas() == [], "a tabela de MVA nasce vazia")
-    parametros = ab.validar_parametros(METODO, True)
+    # Antecipacao parcial: a reducao simulada so incide sobre ela (spec 032).
+    parametros = ab.validar_parametros(ab.METODO_PARCIAL, True)
 
     def importar(xml: bytes) -> dict:
         return store.importar(ler_nfe(xml), sha256="0" * 64, parametros=parametros,
@@ -342,8 +343,8 @@ def banco() -> None:
     valor_comum = comum["a_recolher"]
     checar(linha["aprovado"] == 20757 + valor_comum
            and linha["aprovado_total_st"] == 20757
-           and linha["aprovado_parcial"] == valor_comum
-           and linha["aprovado_revenda"] == valor_comum, linha)
+           and linha["aprovado_parcial"] == valor_comum == 8500
+           and linha["aprovado_difal"] == 0, linha)
     reducao = ab.centavos(ab.reducao_simulada(ab.de_centavos(valor_comum), D("20")))
     checar(linha["reducao_simulada"] == reducao
            and linha["aprovado_com_reducao"] == linha["aprovado"] - reducao,
@@ -432,11 +433,13 @@ def web() -> None:
 
     catalogo = ana.get(f"{API}/catalogo").json()
     checar(catalogo["modalidades"] == [
-        {"chave": "", "rotulo": "Antecipação parcial ou DIFAL"},
+        {"chave": "", "rotulo": "Conforme a nota"},
+        {"chave": "parcial", "rotulo": "Antecipação parcial"},
+        {"chave": "difal", "rotulo": "DIFAL"},
         {"chave": "total", "rotulo": "Antecipação total (ST com MVA)"}],
         catalogo["modalidades"])
     checar([(c["modalidade"], c["codigo"]) for c in catalogo["codigos_receita"]]
-           == [("", "2175"), ("total", "1145")], catalogo["codigos_receita"])
+           == [("parcial", "2175"), ("total", "1145")], catalogo["codigos_receita"])
 
     # CA-09: quem revisa nao mexe na tabela de MVA; a tentativa fica na trilha.
     checar(ana.get(f"{API}/mva").json() == {"itens": []}, "tabela vazia")
@@ -550,7 +553,8 @@ def web() -> None:
     cabecalho = [c.value for c in totais[1]]
     linha = {cabecalho[i]: c.value for i, c in enumerate(totais[2])}
     checar(abs(linha["Antecipação total (aprovado)"] - 207.57) < 1e-9
-           and abs(linha["Antecipação parcial e DIFAL (aprovado)"]) < 1e-9, linha)
+           and abs(linha["Antecipação parcial (aprovado)"]) < 1e-9
+           and abs(linha["DIFAL (aprovado)"]) < 1e-9, linha)
     meta = {l[0].value: l[1].value for l in livro["Metadados"].iter_rows(min_row=2)}
     checar("1145" in meta["Antecipação total"] and "2175" in meta["Antecipação total"],
            meta)

@@ -37,7 +37,9 @@ ORIGEM_AUTOMATICA = "automatica"
 ORIGEM_REVISOR = "revisor"
 
 CONFIG_PADRAO = {
-    "metodo_padrao": ab.METODO_DIFERENCA_ALIQUOTAS,
+    # Fiscal, 30/11/2026: a compra para revenda (a maioria) e' antecipacao
+    # parcial; DIFAL e' escolhido na importacao ou na nota.
+    "metodo_padrao": ab.METODO_PARCIAL,
     "componentes": dict(ab.COMPONENTES_PADRAO),
     "reducao_percentual": "20",
     "dia_vencimento": 25,
@@ -1178,10 +1180,14 @@ class AntecipacaoStore:
             " COALESCE(SUM(CASE WHEN n.estado='em_revisao'"
             "   AND i.decisao='calcular' THEN i.a_recolher END), 0)"
             "   AS em_revisao,"
+            # Tipo de cada item: o que a modalidade forca, ou o da nota
+            # (spec 032). A reducao simulada so alcanca a antecipacao parcial.
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
-            "   AND i.decisao='calcular' AND i.finalidade='revenda'"
-            "   AND i.modalidade='' THEN i.a_recolher END), 0)"
-            "   AS aprovado_revenda,"
+            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='parcial'"
+            "   THEN i.a_recolher END), 0) AS aprovado_parcial,"
+            " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
+            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='difal'"
+            "   THEN i.a_recolher END), 0) AS aprovado_difal,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
             "   AND i.decisao='calcular' AND i.modalidade='total'"
             "   THEN i.a_recolher END), 0) AS aprovado_total_st,"
@@ -1197,17 +1203,15 @@ class AntecipacaoStore:
             dados["vencimento_referencia"] = ab.vencimento_de_referencia(
                 linha["competencia"], config["dia_vencimento"]).isoformat()
             dados["reducao_percentual"] = config["reducao_percentual"]
-            # Antecipacao total e' paga em DAE proprio e nao tem a reducao.
-            dados["aprovado_parcial"] = (linha["aprovado"]
-                                         - linha["aprovado_total_st"])
             # Simulacao: so para empresa do Simples Nacional credenciada na
-            # SEFAZ-BA (P-04) e so sobre compras para revenda. Credenciamento
-            # e' informado por pessoa; pagamento ate o dia 25 NAO e' verificado.
+            # SEFAZ-BA (P-04) e so sobre a antecipacao parcial (art. 274 do
+            # RICMS/BA). Credenciamento e' informado por pessoa; pagamento ate
+            # o dia 25 NAO e' verificado.
             dados["credenciada"] = bool(linha["credenciada"])
             if (linha["regime"] == ab.REGIME_SIMPLES and linha["credenciada"]
-                    and linha["aprovado_revenda"]):
+                    and linha["aprovado_parcial"]):
                 reducao = ab.centavos(ab.reducao_simulada(
-                    ab.de_centavos(linha["aprovado_revenda"]), percentual))
+                    ab.de_centavos(linha["aprovado_parcial"]), percentual))
                 dados["reducao_simulada"] = reducao
                 dados["aprovado_com_reducao"] = linha["aprovado"] - reducao
             else:

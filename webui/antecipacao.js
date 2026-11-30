@@ -31,9 +31,10 @@ const TOUR_ANTECIPACAO = [
     alvo: ["#ant-subtelas"],
     antes: _subtelaAntecipacao("notas") },
   { titulo: "1. Traga as notas",
-    texto: "Envie um ou vários XML de NF-e de uma vez. Escolha o método de cálculo e a "
-      + "finalidade da compra. Sem ICMS destacado na nota, o crédito é presumido pela "
-      + "alíquota da tabela. A mesma nota nunca entra duas vezes.",
+    texto: "Envie um ou vários XML de NF-e de uma vez e escolha o tipo de cálculo: "
+      + "antecipação parcial (revenda: valor da nota × diferença de alíquotas) ou DIFAL "
+      + "(uso e consumo ou ativo: base por dentro, ÷ 0,795). A mesma nota nunca entra "
+      + "duas vezes.",
     alvo: ["#ant-importar-area", "#ant-sub-importar"],
     antes: _subtelaAntecipacao("importar") },
   { titulo: "Ou comece pelas chaves",
@@ -50,14 +51,15 @@ const TOUR_ANTECIPACAO = [
     alvo: ["#ant-lista", "#ant-sub-notas"],
     antes: _subtelaAntecipacao("notas") },
   { titulo: "Dentro da nota",
-    texto: "Defina a finalidade e a modalidade dos itens (antecipação parcial ou "
-      + "antecipação total, com MVA), informe o regime da empresa e aprove. Só nota "
-      + "aprovada entra no valor a recolher.",
+    texto: "Defina a finalidade dos itens e, se algum for diferente do resto da nota, "
+      + "o tipo dele (antecipação parcial, DIFAL ou antecipação total com MVA). Informe "
+      + "o regime da empresa e aprove: só nota aprovada entra no valor a recolher.",
     alvo: ["#ant-lote", "#ant-detalhe", "#ant-lista"],
     antes: _subtelaAntecipacao("notas") },
   { titulo: "3. Confira os totais",
-    texto: "Valores por empresa e competência, com a antecipação total separada. A "
-      + "redução de 20% é só uma simulação. A planilha exportada leva a memória completa.",
+    texto: "Valores por empresa e competência, separados por tipo de cálculo. A redução "
+      + "de 20% é só uma simulação, sobre a antecipação parcial de empresa do Simples "
+      + "credenciada. A planilha exportada leva a memória completa.",
     alvo: ["#ant-totais", "#ant-sub-totais"],
     antes: _subtelaAntecipacao("totais") },
   { titulo: "Calculadora",
@@ -142,12 +144,13 @@ Abas.registrar("antecipacao", (container) => {
       <section id="ant-sub-importar" class="conc-sub oculto">
         <div id="ant-importar-area" class="oculto">
           <p class="dica">Selecione um ou vários XML de NF-e (até
-             <span id="ant-lim-arquivos"></span> por envio). O
-             <b>método</b> fica gravado em cada nota; a memória mostra quanto
-             daria pelos outros. Para empresa do Simples Nacional, o Fiscal
-             confirmou a diferença de alíquotas sobre a base por dentro.</p>
+             <span id="ant-lim-arquivos"></span> por envio) e diga o tipo de
+             cálculo. <b>Antecipação parcial</b> (compra para revenda): valor
+             da nota × diferença de alíquotas. <b>DIFAL</b> (uso e consumo ou
+             ativo): base por dentro, dividida por 0,795, × diferença de
+             alíquotas. Dá para trocar depois, na nota ou item a item.</p>
           <div class="linha-form">
-            <label>Método de cálculo
+            <label>Tipo de cálculo
               <select id="ant-i-metodo"></select>
             </label>
             <label>Finalidade da compra
@@ -232,7 +235,7 @@ Abas.registrar("antecipacao", (container) => {
           <thead><tr>
             <th>Competência</th><th>Empresa</th><th>Regime</th><th>Notas</th>
             <th class="conc-num">A recolher (aprovado)</th>
-            <th class="conc-num" title="Antecipação total (ST com MVA), já incluída no valor aprovado">Antecipação total</th>
+            <th class="conc-num" title="Parte do valor aprovado em cada tipo de cálculo">Por tipo</th>
             <th class="conc-num">Em revisão</th>
             <th class="conc-num">Redução simulada</th>
             <th class="conc-num">Com redução</th>
@@ -538,6 +541,30 @@ Abas.registrar("antecipacao", (container) => {
     } catch (erro) { status("ant-status", erro.message, "erro"); }
   }
 
+  /* DANFE numa janela separada do navegador, como na Conferencia: abre de
+     forma sincrona no clique (bloqueador nao barra) e a rota serve o PDF
+     inline. Se o navegador barrar a janela, abre em nova guia. */
+  function abrirDanfeAntecipacao(notaId) {
+    const url = `/api/antecipacao/notas/${encodeURIComponent(notaId)}/danfe`;
+    const telaL = screen.availWidth || 1280;
+    const telaA = screen.availHeight || 900;
+    const largura = Math.min(1100, telaL - 80);
+    const altura = Math.min(950, telaA - 80);
+    const janela = window.open(url, "danfeAntecipacao",
+      `popup=yes,width=${largura},height=${altura},`
+      + `left=${Math.max(0, Math.round((telaL - largura) / 2))},`
+      + `top=${Math.max(0, Math.round((telaA - altura) / 2))},resizable=yes,scrollbars=yes`);
+    if (janela) { janela.focus(); return; }
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast("O navegador bloqueou a janela do DANFE — abri em nova guia. "
+      + "Libere pop-ups para este site para usar a janela separada.", "erro");
+  }
+
+  const tipoRotulo = (tipo) => ({ parcial: "Antecipação parcial", difal: "DIFAL",
+    total: "Antecipação total (ST com MVA)" })[tipo] || "";
+
   function linhaMemoria(item) {
     const m = item.memoria;
     const rotuloMetodo = (chave) => ({ diferenca_aliquotas: "dif. de alíquotas",
@@ -564,13 +591,13 @@ Abas.registrar("antecipacao", (container) => {
         <td class="ant-produto">${esc(item.descricao)}
           <div class="dica">NCM ${esc(item.ncm)} · CFOP ${esc(item.cfop)} · CST ${esc(item.cst)} · origem ${esc(item.origem_mercadoria)}</div>
           <div class="dica ${item.finalidade ? "" : "conc-alerta"}">${esc(item.finalidade_rotulo)}</div>
-          ${total ? `<div class="dica"><b>${esc(item.modalidade_rotulo)}</b></div>` : ""}</td>
+          <div class="dica"><b>${esc(tipoRotulo(m.tipo))}</b>${item.modalidade ? "" : " (da nota)"}</div></td>
         <td class="conc-num">${reais(m.valor_operacao)}</td>
         <td class="conc-num">${reais(m.credito)}<div class="dica">${esc(item.tipo_credito === "calculado" ? "calculado" : item.tipo_credito === "destacado" ? "destacado" : "sem crédito")}${item.aliquota_credito ? ` · ${pct(item.aliquota_credito)}` : ""}</div></td>
         <td class="conc-num">${reais(m.base_calculo)}<div class="dica">interna ${pct(m.aliquota_interna)}${m.divisor ? `<br>÷ ${esc(String(m.divisor).replace(".", ","))}` : ""}</div>${mva}</td>
         <td class="conc-num">${reais(m.icms_interno)}</td>
         <td class="conc-num">${item.decisao === "calcular" ? `<b>${reais(m.a_recolher)}</b>`
-          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}${m.aliquota_aplicada ? `<div class="dica"><span class="ant-comp">base × ${pct(m.aliquota_aplicada)}</span></div>` : ""}<div class="dica" title="Quanto daria pela outra conta">${total ? "outra opção" : "outros métodos"}:<br>${outro}</div></td>
+          : `${reais(m.a_recolher)}<div class="dica conc-alerta">não entra na soma</div>`}${m.aliquota_aplicada ? `<div class="dica"><span class="ant-comp">${m.tipo === "parcial" ? "valor" : "base"} × ${pct(m.aliquota_aplicada)}</span></div>` : ""}${total ? `<div class="dica" title="Quanto daria pela outra opção de MVA">outra opção:<br>${outro}</div>` : ""}</td>
         <td class="ant-situacao">${decisao}${pendencias}</td>
       </tr>`;
   }
@@ -599,7 +626,7 @@ Abas.registrar("antecipacao", (container) => {
         </div>
 
         <div class="linha-form conc-acoes">
-          <label>Método
+          <label>Tipo de cálculo
             <select id="ant-n-metodo" ${editavel ? "" : "disabled"}></select>
           </label>
           <label>Competência
@@ -641,10 +668,12 @@ Abas.registrar("antecipacao", (container) => {
           <label>Finalidade
             <select id="ant-l-finalidade"></select>
           </label>
-          <label title="Antecipação total = ST com margem de valor agregado (MVA)">Modalidade
+          <label title="Por padrão o item segue o tipo de cálculo da nota">Tipo do item
             <select id="ant-l-modalidade">
               <option value="nao">Não mudar</option>
-              <option value="">Antecipação parcial ou DIFAL</option>
+              <option value="">Conforme a nota</option>
+              <option value="parcial">Antecipação parcial</option>
+              <option value="difal">DIFAL</option>
               <option value="total">Antecipação total (ST com MVA)</option>
             </select>
           </label>
@@ -703,7 +732,11 @@ Abas.registrar("antecipacao", (container) => {
         </details>
       </div>`;
 
-    opcoes($("ant-n-metodo"), catalogo.metodos);
+    /* Nota importada com uma conta antiga continua mostrando a sua. */
+    const metodosDaNota = catalogo.metodos.some((m) => m.chave === nota.metodo)
+      ? catalogo.metodos
+      : [...catalogo.metodos, { chave: nota.metodo, rotulo: nota.metodo_rotulo }];
+    opcoes($("ant-n-metodo"), metodosDaNota);
     $("ant-n-metodo").value = nota.metodo;
     opcoes($("ant-n-regime"), catalogo.regimes, { vazio: "Não informado" });
     $("ant-n-regime").value = nota.regime;
@@ -796,15 +829,20 @@ Abas.registrar("antecipacao", (container) => {
         carregarNotas(); carregarEmpresas();
       } catch (erro) { status("ant-n-status", erro.message, "erro"); }
     });
-    $("ant-n-danfe").addEventListener("click", async () => {
-      try { await apiDownload(`/api/antecipacao/notas/${nota.id}/danfe`); }
-      catch (erro) { status("ant-n-status", erro.message, "erro"); }
-    });
+    $("ant-n-danfe").addEventListener("click", () => abrirDanfeAntecipacao(nota.id));
     caixa.scrollIntoView({ block: "nearest" });
   }
 
   // ------------------------------------------------------------------
   // Importar
+
+  /* Revenda e' antecipacao parcial; uso e consumo e ativo sao DIFAL. A
+     pessoa pode trocar depois de escolher a finalidade. */
+  $("ant-i-finalidade").addEventListener("change", () => {
+    const f = $("ant-i-finalidade").value;
+    if (f === "revenda") $("ant-i-metodo").value = "antecipacao_parcial";
+    else if (f) $("ant-i-metodo").value = "diferenca_aliquotas";
+  });
 
   $("ant-importar").addEventListener("click", async () => {
     const arquivos = [...$("ant-i-arquivos").files];
@@ -949,9 +987,10 @@ Abas.registrar("antecipacao", (container) => {
         <td class="${l.regime ? "" : "conc-alerta"}">${esc(l.regime_rotulo)}${l.credenciada ? `<div class="dica">credenciada na SEFAZ-BA</div>` : ""}</td>
         <td>${l.aprovadas} de ${l.notas} aprovada(s)${l.itens_pendentes
           ? `<div class="conc-alerta">${l.itens_pendentes} item(ns) aguardando</div>` : ""}</td>
-        <td class="conc-num"><b>${esc(dinheiro(l.aprovado))}</b>${l.aprovado_total_st && l.aprovado_total_st.centavos
-          ? `<div class="dica">parcial e DIFAL ${esc(dinheiro(l.aprovado_parcial))}</div>` : ""}</td>
-        <td class="conc-num">${l.aprovado_total_st && l.aprovado_total_st.centavos ? esc(dinheiro(l.aprovado_total_st)) : "—"}</td>
+        <td class="conc-num"><b>${esc(dinheiro(l.aprovado))}</b></td>
+        <td class="conc-num ant-por-tipo">${[["Parcial", l.aprovado_parcial], ["DIFAL", l.aprovado_difal],
+          ["Total (ST)", l.aprovado_total_st]].filter(([, v]) => v && v.centavos)
+          .map(([r, v]) => `<div>${r}: ${esc(dinheiro(v))}</div>`).join("") || "—"}</td>
         <td class="conc-num">${esc(dinheiro(l.em_revisao))}</td>
         <td class="conc-num">${l.reducao_simulada ? `${esc(l.reducao_simulada.texto)}<div class="dica">${pct(l.reducao_percentual)}</div>` : "—"}</td>
         <td class="conc-num">${esc(dinheiro(l.aprovado_com_reducao))}</td>

@@ -223,7 +223,9 @@ def _aliquota_json(linha: dict) -> dict:
 def catalogo(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
     config = _executar(lambda s: s.configuracao())
     return {
-        "metodos": _rotulos(ab.METODOS),
+        # So os dois tipos em uso; nota antiga mostra o rotulo do seu metodo.
+        "metodos": [{"chave": m, "rotulo": ab.METODOS[m]}
+                    for m in ab.METODOS_EM_USO],
         "finalidades": _rotulos(ab.FINALIDADES),
         "regimes": _rotulos(ab.REGIMES),
         "decisoes": _rotulos(ab.DECISOES),
@@ -285,6 +287,7 @@ def resumo(cnpj: str = "", competencia: str = "",
         "itens_pendentes": l["itens_pendentes"], "itens_fora": l["itens_fora"],
         "aprovado": dinheiro(l["aprovado"]),
         "aprovado_parcial": dinheiro(l["aprovado_parcial"]),
+        "aprovado_difal": dinheiro(l["aprovado_difal"]),
         "aprovado_total_st": dinheiro(l["aprovado_total_st"]),
         "em_revisao": dinheiro(l["em_revisao"]),
         "reducao_percentual": l["reducao_percentual"],
@@ -931,5 +934,8 @@ def danfe(nota_id: int, request: Request,
         raise erro(422, "Não foi possível gerar o DANFE deste XML.",
                    "DANFE_INDISPONIVEL") from exc
     detalhar(request, f"nota {nota_id}")
+    # inline: a janela aberta pela tela EXIBE o PDF no leitor do navegador
+    # (pedido do Fiscal, 30/11/2026), como no DANFE da Conferencia.
     return FileResponse(destino, media_type="application/pdf", filename=nome,
+                        content_disposition_type="inline",
                         background=BackgroundTask(_limpar(pasta)))

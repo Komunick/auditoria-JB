@@ -115,10 +115,12 @@ def main() -> int:
     # Catalogo da ferramenta
 
     cat = ana.get(f"{API}/catalogo").json()
+    # So os dois tipos em uso (Fiscal, 30/11/2026); parcial e' a sugestao.
     checar([m["chave"] for m in cat["metodos"]]
-           == ["diferenca_aliquotas", "por_dentro", "diferenca_simples"],
-           cat["metodos"])
-    checar(cat["configuracao"]["metodo_padrao"] == "diferenca_aliquotas", cat)
+           == ["antecipacao_parcial", "diferenca_aliquotas"], cat["metodos"])
+    checar(cat["metodos"][0]["rotulo"].startswith("Antecipação parcial")
+           and cat["metodos"][1]["rotulo"].startswith("DIFAL"), cat["metodos"])
+    checar(cat["configuracao"]["metodo_padrao"] == "antecipacao_parcial", cat)
     checar("BA" not in cat["ufs_origem"] and len(cat["ufs_origem"]) == 26,
            cat["ufs_origem"])
 
@@ -186,7 +188,7 @@ def main() -> int:
            == ("1000.00", "70.00", "0.795", "930.00", "1169.81", "239.81",
                "169.81"), memoria)
     checar({c["metodo"]: c["a_recolher"] for c in memoria["comparativos"]}
-           == {"diferenca_aliquotas": "157.92", "diferenca_simples": "135.00"},
+           == {"antecipacao_parcial": "135.00", "diferenca_aliquotas": "157.92"},
            memoria)
     checar(d["grupos"][0]["cfop"] == "6102" and d["grupos"][0]["aliquota"] == "7"
            and d["grupos"][0]["a_recolher"]["centavos"] == 16981, d["grupos"])
@@ -304,9 +306,13 @@ def main() -> int:
     # Aprovadas: nota 1 (169,81) + item limpo da mista (169,81).
     checar(linha["aprovado"]["centavos"] == 33962, linha["aprovado"])
     checar(linha["em_revisao"]["centavos"] == 10692 + 20755, linha["em_revisao"])
+    # As duas notas usam a base por dentro (DIFAL): sem reducao simulada,
+    # mesmo credenciada (spec 032: a reducao e' da antecipacao parcial).
     checar(linha["credenciada"] is True
-           and linha["reducao_simulada"]["centavos"] == 6792
-           and linha["aprovado_com_reducao"]["centavos"] == 27170, linha)
+           and linha["aprovado_difal"]["centavos"] == 33962
+           and linha["aprovado_parcial"]["centavos"] == 0
+           and linha["reducao_simulada"] is None
+           and linha["aprovado_com_reducao"] is None, linha)
     checar(linha["vencimento_referencia"] == "2026-11-25", linha)
     checar(bruno.get(f"{API}/resumo",
                      params={"competencia": "xx"}).status_code == 422,
@@ -359,6 +365,9 @@ def main() -> int:
     r = bruno.get(f"{API}/notas/{completa_id}/danfe")
     checar(r.status_code == 200 and r.content[:4] == b"%PDF",
            f"danfe do XML completo: {r.status_code} {r.content[:60]!r}")
+    # Pedido do Fiscal (30/11/2026): o DANFE abre no navegador, nao baixa.
+    checar(r.headers.get("content-disposition", "").startswith("inline"),
+           r.headers.get("content-disposition"))
     baixou = [e for e in eventos(adm, usuario_filtro="bruno")
               if e["acao"] == "antecipacao.danfe" and e["resultado"] == "ok"]
     checar(baixou, "o download do DANFE deveria estar na trilha de uso")
@@ -481,6 +490,11 @@ def main() -> int:
            "mais de 200 arquivos")
 
     # A tela existe e esta registrada.
+    js = adm.get("/antecipacao.js").text
+    checar("abrirDanfeAntecipacao(nota.id)" in js
+           and 'window.open(url, "danfeAntecipacao"' in js
+           and "apiDownload(`/api/antecipacao/notas/${nota.id}/danfe`)" not in js,
+           "o botao do DANFE deveria abrir uma janela, nao baixar")
     pagina = adm.get("/").text
     checar('data-aba="antecipacao"' in pagina and "antecipacao.js" in pagina,
            "a aba deveria estar no index.html")

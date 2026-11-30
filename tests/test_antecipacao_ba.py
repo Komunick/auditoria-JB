@@ -44,6 +44,7 @@ TABELA = ab.TabelaAliquotas(ab.aliquotas_iniciais())
 POR_DENTRO = ab.validar_parametros(ab.METODO_POR_DENTRO, presuncao=True)
 SEM_PRESUNCAO = ab.validar_parametros(ab.METODO_POR_DENTRO)
 DIF_SIMPLES = ab.validar_parametros(ab.METODO_DIFERENCA, presuncao=True)
+PARCIAL = ab.validar_parametros(ab.METODO_PARCIAL, presuncao=True)
 DIF_ALIQUOTAS = ab.validar_parametros(ab.METODO_DIFERENCA_ALIQUOTAS,
                                       presuncao=True)
 
@@ -68,6 +69,8 @@ def exato(valor: str, credito: str, aliquota: str, metodo: str,
         resultado = (v - c) / (1 - a) * a - c
     elif metodo == ab.METODO_DIFERENCA_ALIQUOTAS:
         resultado = (v - c) / (1 - a) * (a - Fraction(interestadual) / 100)
+    elif metodo == ab.METODO_PARCIAL:
+        resultado = v * (a - Fraction(interestadual) / 100)
     else:
         resultado = v * a - c
     return D(resultado.numerator) .__truediv__(D(resultado.denominator)) \
@@ -135,17 +138,59 @@ def main() -> int:
     reducao = ab.reducao_simulada(total, D("20"))
     checar((reducao, total - reducao) == (D("754.00"), D("3016.00")), reducao)
 
-    # A memoria mostra quanto daria pelos OUTROS metodos (P-01).
+    # A memoria compara os dois tipos em uso (parcial x DIFAL).
     r = avaliar(fab.nota_sp_com_destaque())
     checar(r["memoria"]["comparativos"] == [
-        {"metodo": ab.METODO_DIFERENCA_ALIQUOTAS, "a_recolher": "157.92"},
-        {"metodo": ab.METODO_DIFERENCA, "a_recolher": "135.00"}],
+        {"metodo": ab.METODO_PARCIAL, "a_recolher": "135.00"},
+        {"metodo": ab.METODO_DIFERENCA_ALIQUOTAS, "a_recolher": "157.92"}],
         r["memoria"]["comparativos"])
     r = avaliar(fab.nota_sp_com_destaque(), DIF_SIMPLES)
-    checar(r["a_recolher"] == D("135.00"), r["a_recolher"])
+    checar(r["a_recolher"] == D("135.00") and r["memoria"]["tipo"] == "parcial",
+           r["a_recolher"])
     checar({c["metodo"]: c["a_recolher"] for c in r["memoria"]["comparativos"]}
-           == {ab.METODO_DIFERENCA_ALIQUOTAS: "157.92",
-               ab.METODO_POR_DENTRO: "169.81"}, r["memoria"])
+           == {ab.METODO_PARCIAL: "135.00",
+               ab.METODO_DIFERENCA_ALIQUOTAS: "157.92"}, r["memoria"])
+
+    # ------------------------------------------------------------------
+    # Antecipacao parcial (Fiscal, 30/11/2026): diferenca de aliquotas sobre
+    # o valor cheio, sem dividir por 0,795 e sem abater o ICMS destacado.
+    # A nota citada: R$ 3.473,42 (produtos, IPI e frete), importada a 4%:
+    # 3.473,42 x 16,5% = 573,11 (por dentro dava 584,67).
+    c = ab.calcular(D("3473.42"), D("127.40"), D("20.5"), ab.METODO_PARCIAL, D("4"))
+    checar((c.divisor, c.base_calculo, c.aliquota_aplicada, c.a_recolher)
+           == (None, D("3473.42"), D("16.5"), D("573.11")), c)
+    levanta(lambda: ab.calcular(D("1000"), D("70"), D("20.5"), ab.METODO_PARCIAL),
+            ab.P_SEM_ALIQUOTA_INTERESTADUAL, "parcial sem interestadual")
+    for xml, esperado, aplicada in (
+            (fab.nota_sp_com_destaque(), "135.00", "13.5"),
+            (fab.nota_go_sem_destaque(), "85.00", "8.5"),
+            (fab.nota_importado_sem_destaque(), "165.00", "16.5")):
+        r = avaliar(xml, PARCIAL)
+        m = r["memoria"]
+        checar(r["a_recolher"] == D(esperado) and m["aliquota_aplicada"] == aplicada
+               and m["divisor"] is None and m["base_calculo"] == "1000.00"
+               and m["tipo"] == "parcial" and m["metodo"] == ab.METODO_PARCIAL,
+               f"parcial: {r['a_recolher']} {m}")
+    # IPI e frete entram no valor cheio; o ICMS destacado nao e' abatido.
+    xml = fab.xml_nfe([fab.item("2973.04", prod_extras="<vFrete>211.97</vFrete>",
+                                ipi="288.41", orig="1", p_icms="4.00",
+                                v_icms="127.40")], uf="PE")
+    r = avaliar(xml, PARCIAL)
+    checar(r["memoria"]["valor_operacao"] == "3473.42"
+           and r["a_recolher"] == D("573.11"), r["memoria"])
+    # Item forcado: a modalidade vence o tipo da nota, nos dois sentidos.
+    r = ab.avaliar_item(ler_nfe(fab.nota_sp_com_destaque()).itens[0],
+                        ler_nfe(fab.nota_sp_com_destaque()), PARCIAL, TABELA,
+                        "uso_consumo", "", modalidade=ab.MODALIDADE_DIFAL)
+    checar(r["a_recolher"] == D("157.92") and r["memoria"]["tipo"] == "difal", r)
+    r = ab.avaliar_item(ler_nfe(fab.nota_sp_com_destaque()).itens[0],
+                        ler_nfe(fab.nota_sp_com_destaque()), DIF_ALIQUOTAS, TABELA,
+                        "revenda", "", modalidade=ab.MODALIDADE_PARCIAL)
+    checar(r["a_recolher"] == D("135.00") and r["memoria"]["tipo"] == "parcial", r)
+    checar(ab.tipo_do_metodo(ab.METODO_POR_DENTRO) == "difal"
+           and ab.tipo_do_metodo(ab.METODO_DIFERENCA) == "parcial", "tipos antigos")
+    checar(ab.METODOS_EM_USO == (ab.METODO_PARCIAL, ab.METODO_DIFERENCA_ALIQUOTAS),
+           "dois tipos em uso")
 
     # ------------------------------------------------------------------
     # Diferenca de aliquotas sobre a base por dentro (resposta do Fiscal a
@@ -176,12 +221,16 @@ def main() -> int:
                                         ab.METODO_DIFERENCA_ALIQUOTAS, "12"),
            r["memoria"])
 
-    # Metodo x regime da empresa: aviso, nunca bloqueio.
+    # Metodo x regime da empresa: aviso, nunca bloqueio. Conta antiga avisa
+    # sempre; antecipacao parcial nao avisa.
     r = avaliar(fab.nota_sp_com_destaque(), POR_DENTRO,
                 regime=ab.REGIME_SIMPLES)
     checar(ab.P_METODO_REGIME in codigos(r, ab.AVISO)
            and ab.decisao_automatica(r["pendencias"], r["a_recolher"])
            == ab.DECISAO_CALCULAR, r["pendencias"])
+    for regime in (ab.REGIME_SIMPLES, "outro", ""):
+        r = avaliar(fab.nota_sp_com_destaque(), PARCIAL, regime=regime)
+        checar(ab.P_METODO_REGIME not in codigos(r), (regime, r["pendencias"]))
     r = avaliar(fab.nota_sp_com_destaque(), DIF_ALIQUOTAS,
                 regime=ab.REGIME_SIMPLES)
     checar(ab.P_METODO_REGIME not in codigos(r), r["pendencias"])
@@ -473,6 +522,7 @@ def main() -> int:
                      quando=date(2026, 10, 5), tabela=TABELA)
     checar(sim["tipo_credito"] == ab.CREDITO_CALCULADO
            and sim["credito"] == "120.00"
+           and sim["metodos"][ab.METODO_PARCIAL]["a_recolher"] == "85.00"
            and sim["metodos"][ab.METODO_POR_DENTRO]["a_recolher"] == "106.92"
            and sim["metodos"][ab.METODO_DIFERENCA]["a_recolher"] == "85.00"
            and sim["metodos"][ab.METODO_DIFERENCA_ALIQUOTAS]["a_recolher"]
