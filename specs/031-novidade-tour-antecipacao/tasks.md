@@ -19,3 +19,6 @@
 
 - [ ] D008 Merge, promoção e deploy, com autorização da direção. O deploy
   automático tira o site do ar por cerca de 5 minutos.
+- [x] D009 PR #56 para `dev`. Merge na `dev` e promoção para a `main` autorizados
+  pela direção em 30/11/2026; sem Linear. O ciclo do deploy automático precisa
+  ser conferido no servidor.
