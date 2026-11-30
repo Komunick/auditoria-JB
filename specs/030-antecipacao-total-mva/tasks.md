@@ -41,6 +41,8 @@ repositório. Evidências em `validacao.md`.
 - [ ] C015 Respostas da equipe fiscal às pendências P-01 a P-06 da spec.
 - [ ] C016 Carga da tabela de MVA pela equipe fiscal.
 - [ ] C017 Conferência com notas reais que tenham produto de ST.
-- [ ] C018 Deploy, pelo dono.
+- [x] C018 Deploy automático concluído em 30/11/2026, 14:31 UTC (`main` em
+  `cdcc8eb`, PR #55): na VM, 118 testes aprovados, 2 pulados (Firebird) e 1 não
+  aplicável; site conferido contra a `main`.
 - [x] C019 PR #54. Merge na `dev` e promoção para a `main` autorizados pela
   direção em 30/11/2026; sem Linear.

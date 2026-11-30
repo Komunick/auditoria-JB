@@ -1357,3 +1357,53 @@ label.permissao input { margin-top: 3px; }
 #ant-chaves-resultado td.ant-chave-situacao .dica { margin: 2px 0 0; }
 /* Comparativo de metodo: uma linha por metodo, sem quebrar no meio. */
 .ant-itens .ant-comp { white-space: nowrap; }
+
+/* ---------------------------------------------------------------------
+   Novidades da Central e tour guiado (spec 031)
+   --------------------------------------------------------------------- */
+
+.novidade {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 18px 24px; flex-wrap: wrap;
+  padding: 18px 22px; margin-bottom: 22px;
+  background: var(--dourado-suave); border: 1px solid var(--dourado-linha);
+  border-left: 4px solid var(--dourado); border-radius: var(--r-lg);
+}
+.novidade-texto { flex: 1 1 320px; min-width: 0; }
+.novidade-texto .eyebrow { margin: 0 0 4px; color: var(--dourado-texto); }
+.novidade-texto h3 {
+  margin: 0 0 4px; font-size: 17px; font-weight: 700; letter-spacing: -.02em;
+  color: var(--destaque);
+}
+.novidade-texto p:last-child { margin: 0; color: var(--texto-suave); line-height: 1.55; max-width: 70ch; }
+.novidade-acoes { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.novidade-dispensar { background: transparent; border-color: transparent; color: var(--texto-suave); }
+.novidade-dispensar:hover { text-decoration: underline; }
+
+/* O fundo cobre a tela e segura os cliques; quem escurece é a sombra do
+   destaque, para o elemento apontado continuar legível. */
+.tour-fundo { position: fixed; inset: 0; z-index: 80; }
+.tour-foco {
+  position: fixed; border-radius: var(--r-md); pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(4, 9, 26, .62);
+  outline: 2px solid var(--dourado); outline-offset: 0;
+  transition: top .16s var(--ease), left .16s var(--ease), width .16s var(--ease), height .16s var(--ease);
+}
+.tour-foco-vazio { top: 50% !important; left: 50% !important; width: 0 !important; height: 0 !important; outline: none; }
+.tour-caixa {
+  position: fixed; width: min(420px, calc(100vw - 24px));
+  background: var(--papel); color: var(--texto);
+  border: 1px solid var(--borda-forte); border-radius: var(--r-lg);
+  padding: 18px 20px 16px; box-shadow: var(--sombra-3);
+}
+.tour-caixa .eyebrow { margin: 0 0 6px; }
+.tour-caixa h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; letter-spacing: -.02em; color: var(--destaque); }
+.tour-caixa p#tour-texto { margin: 0; color: var(--texto-suave); line-height: 1.6; }
+.tour-acoes {
+  display: flex; align-items: center; gap: 8px; margin-top: 16px;
+  padding-top: 14px; border-top: 1px solid var(--borda);
+}
+.tour-espaco { flex: 1; }
+.tour-sair { background: transparent; border-color: transparent; color: var(--texto-suave); padding-left: 0; }
+.tour-sair:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) { .tour-foco { transition: none; } }

@@ -82,7 +82,11 @@ Respostas registradas na spec; P-01 e P-08 confirmadas no mesmo dia.
   chave (P-10).
 - [x] A017 Conferência com XML reais de clientes, fora do Git (4 notas,
   27/11/2026; ver validacao.md).
-- [ ] A018 Deploy e concessão das permissões, pelo dono.
+- [x] A018 Deploy automático concluído em 30/11/2026, 14:31 UTC (`main` em
+  `cdcc8eb`, PR #55): na VM, 118 testes aprovados, 2 pulados (Firebird) e 1 não
+  aplicável; site conferido contra a `main`.
+- [ ] A030 Concessão das permissões da aba 11, pelo administrador. Hoje só
+  administrador vê a aba.
 - [x] A029 PR #50 para `dev`. Merge na `dev` e promoção para a `main` autorizados
   pela direção em 30/11/2026; sem Linear. O ciclo do deploy automático precisa
   ser conferido no servidor.
