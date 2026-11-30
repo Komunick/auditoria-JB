@@ -199,7 +199,7 @@ A023 a A028); a coluna "Situação" diz o que ficou em aberto.
 | P-07 | Mês de emissão da nota. | Nenhum: é o padrão atual (D-04). | Homologado. |
 | P-08 | Arredondamento meio para cima pela terceira casa (19,325 → 19,33; 19,324 → 19,32). Confirmação no mesmo dia: o crédito presumido é arredondado antes da conta. | O crédito presumido é arredondado a centavos antes da conta. | Implementado. |
 | P-09 | Sim, é a próxima etapa. Veio um exemplo com MVA ajustada (art. 289, §14, do RICMS/BA). | Spec própria. | Próxima etapa. |
-| P-10 | Sim. Todos os clientes têm certificado ativo. Manter também a importação manual de XML. | Spec própria. | Próxima etapa. |
+| P-10 | Sim. Todos os clientes têm certificado ativo. Manter também a importação manual de XML. | Spec 029 (busca pela chave, com o certificado enviado na hora). | Implementado na spec 029; a manifestação do destinatário ficou como pendência. |
 
 ## Critérios de aceite
 

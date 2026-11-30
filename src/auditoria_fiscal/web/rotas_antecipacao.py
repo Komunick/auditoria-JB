@@ -22,12 +22,16 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from ..core import antecipacao_ba as ab
+from ..core import nfe_distribuicao as nd
 from ..core.antecipacao_nfe import MAX_XML_BYTES, NFeInvalida, ler_nfe
+from ..core.nfse_certificado import MAX_PFX_BYTES
 from ..core.utils import formatar_moeda
+from ..ferramentas import nfe_dfe
 from ..ferramentas.antecipacao_store import (ESTADOS, AntecipacaoStore,
                                              ConcorrenciaError)
 from ..ferramentas.relatorio_antecipacao import (AVISO_HOMOLOGACAO,
                                                  AVISO_REDUCAO, gerar_apuracao)
+from . import permissoes
 from .auditoria import acesso, detalhar, exigir_aba
 from .auth import Usuario
 from .infra import caminho_db_antecipacao, pasta_origens_antecipacao
@@ -40,6 +44,7 @@ MAX_ARQUIVOS = 200
 MAX_LOTE_BYTES = 100 * 1024 * 1024
 MAX_CHAVES = 500
 MAX_TEXTO_CHAVES = 60_000
+MAX_CHAVES_SEFAZ = nd.LIMITE_POR_HORA
 
 # Regra violada por causa do ESTADO do registro e' 409; campo mal preenchido
 # e' 422.
@@ -214,6 +219,7 @@ def catalogo(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
         "limites": {"arquivos": MAX_ARQUIVOS,
                     "xml_mb": MAX_XML_BYTES // (1024 * 1024),
                     "chaves": MAX_CHAVES},
+        "sefaz": _sefaz_para_tela(),
         "avisos": {"homologacao": AVISO_HOMOLOGACAO, "reducao": AVISO_REDUCAO},
     }
 
@@ -295,9 +301,8 @@ def conferir_chaves(entrada: ChavesEntrada,
                         exigir_aba("antecipacao"))) -> dict:
     """Valida as chaves coladas e diz quais ja foram importadas.
 
-    A chave nao traz os produtos: o que falta precisa do XML. Consultar a
-    SEFAZ pela chave exige certificado do destinatario e esta fora desta
-    entrega (spec 027)."""
+    A chave nao traz os produtos: o que falta precisa do XML, enviado a mao
+    ou buscado na SEFAZ com o certificado do destinatario (spec 029)."""
     if len(entrada.texto) > MAX_TEXTO_CHAVES:
         raise erro(422, "Texto grande demais.", "TEXTO_GRANDE")
     brutas = ab.extrair_chaves(entrada.texto)
@@ -424,39 +429,9 @@ async def importar(request: Request, metodo: str = Form(""),
         if finalidade.strip() and finalidade.strip() not in ab.FINALIDADES:
             raise ab.ErroAntecipacao("FINALIDADE_INVALIDA",
                                      "Finalidade desconhecida.")
-        resultados = []
-        for nome, conteudo in conteudos:
-            try:
-                nota = ler_nfe(conteudo)
-            except NFeInvalida as exc:
-                resultados.append({"arquivo": nome, "situacao": "invalido",
-                                   "mensagem": str(exc)})
-                continue
-            sha256 = hashlib.sha256(conteudo).hexdigest()
-            criado = _guardar_xml(sha256, conteudo)
-            try:
-                r = store.importar(nota, sha256=sha256, parametros=parametros,
-                                   finalidade=finalidade.strip(),
-                                   **_quem(usuario))
-            except Exception:
-                if criado:
-                    os.remove(_caminho_xml(sha256))
-                raise
-            if r["situacao"] != "importada" and criado:
-                os.remove(_caminho_xml(sha256))
-            linha = {"arquivo": nome, "situacao": r["situacao"],
-                     "chave": r.get("chave", ""),
-                     "nota_id": r.get("nota_id"),
-                     "mensagem": r.get("mensagem", "")}
-            if r["situacao"] == "importada":
-                linha.update(itens=r["itens"], pendentes=r["pendentes"],
-                             a_recolher=dinheiro(r["a_recolher"]))
-            elif r["situacao"] == "duplicada":
-                linha["mensagem"] = ("Nota já importada ("
-                                     + ESTADOS.get(r["estado"], "")
-                                     + "). Nada foi alterado.")
-            resultados.append(linha)
-        return resultados
+        return [_importar_conteudo(store, nome, conteudo, parametros,
+                                   finalidade.strip(), usuario)
+                for nome, conteudo in conteudos]
 
     resultados = _executar(_processar)
     contagem: dict[str, int] = {}
@@ -465,6 +440,208 @@ async def importar(request: Request, metodo: str = Form(""),
     detalhar(request, f"{len(resultados)} arquivo(s): "
                       + ", ".join(f"{k}={v}" for k, v in sorted(contagem.items())))
     return {"itens": resultados, "contagem": contagem}
+
+
+# ----------------------------------------------------------------------
+# Busca na SEFAZ pela chave (spec 029)
+
+def _importar_conteudo(store: AntecipacaoStore, nome: str, conteudo: bytes,
+                       parametros, finalidade: str, usuario: Usuario) -> dict:
+    """Um XML de NF-e, venha do envio manual ou da SEFAZ: mesma leitura, mesma
+    recusa de nota fora do escopo e mesma regra de duplicidade."""
+    try:
+        nota = ler_nfe(conteudo)
+    except NFeInvalida as exc:
+        return {"arquivo": nome, "situacao": "invalido", "mensagem": str(exc)}
+    sha256 = hashlib.sha256(conteudo).hexdigest()
+    criado = _guardar_xml(sha256, conteudo)
+    try:
+        r = store.importar(nota, sha256=sha256, parametros=parametros,
+                           finalidade=finalidade, **_quem(usuario))
+    except Exception:
+        if criado:
+            os.remove(_caminho_xml(sha256))
+        raise
+    if r["situacao"] != "importada" and criado:
+        os.remove(_caminho_xml(sha256))
+    linha = {"arquivo": nome, "situacao": r["situacao"],
+             "chave": r.get("chave", ""), "nota_id": r.get("nota_id"),
+             "mensagem": r.get("mensagem", "")}
+    if r["situacao"] == "importada":
+        linha.update(itens=r["itens"], pendentes=r["pendentes"],
+                     a_recolher=dinheiro(r["a_recolher"]))
+    elif r["situacao"] == "duplicada":
+        linha["mensagem"] = ("Nota já importada ("
+                             + ESTADOS.get(r["estado"], "")
+                             + "). Nada foi alterado.")
+    return linha
+
+
+def _sefaz_para_tela() -> dict:
+    """O que a tela precisa saber sobre a busca na SEFAZ. Configuracao
+    invalida conta como desligada: a rota explica o motivo."""
+    try:
+        ambiente = nfe_dfe.ambiente_configurado()
+    except nfe_dfe.ErroConsulta:
+        ambiente = None
+    dados = {"disponivel": ambiente is not None,
+             "chaves_por_pedido": MAX_CHAVES_SEFAZ,
+             "limite_por_hora": nd.LIMITE_POR_HORA}
+    if ambiente is not None:
+        dados.update(ambiente.para_tela())
+    return dados
+
+
+@router.post("/chaves/buscar")
+async def buscar_chaves(request: Request, chaves: str = Form(""),
+                        senha: str = Form(""), cnpj: str = Form(""),
+                        metodo: str = Form(""), finalidade: str = Form(""),
+                        presuncao: str = Form(""),
+                        certificado: UploadFile = File(...),
+                        usuario: Usuario = Depends(
+                            acesso("antecipacao.consultar_sefaz"))) -> dict:
+    """Busca as notas na SEFAZ pela chave, com o certificado A1 do cliente, e
+    importa as que vierem completas.
+
+    O certificado e a senha so existem na memoria deste pedido. A SEFAZ so
+    entrega a nota completa ao destinatario que ja manifestou; sem isso vem o
+    resumo, e nada e' importado (spec 029)."""
+    if not permissoes.tem_permissao(usuario, "antecipacao.importar"):
+        raise erro(403, "A busca importa as notas: você também precisa da "
+                        "permissão de importar XML. Fale com o administrador.")
+    try:
+        ambiente = nfe_dfe.ambiente_configurado()
+    except nfe_dfe.ErroConsulta as exc:
+        raise erro(409, exc.mensagem, exc.codigo) from None
+    if ambiente is None:
+        raise erro(409, "A busca na SEFAZ não está ligada neste servidor. "
+                        "Envie os XML ou fale com o administrador.",
+                   nfe_dfe.NAO_CONFIGURADA)
+    if len(chaves) > MAX_TEXTO_CHAVES:
+        raise erro(422, "Texto grande demais.", "TEXTO_GRANDE")
+    brutas = ab.extrair_chaves(chaves)
+    if not brutas:
+        raise erro(422, "Cole pelo menos uma chave de acesso.", "SEM_CHAVES")
+    if len(brutas) > MAX_CHAVES_SEFAZ:
+        raise erro(422, f"Busque no máximo {MAX_CHAVES_SEFAZ} chaves por vez: "
+                        "é o limite da SEFAZ por hora para cada CNPJ.",
+                   "CHAVES_DEMAIS")
+    autorizada = presuncao.strip().lower() in ("1", "true", "sim", "on")
+    pfx = await certificado.read(MAX_PFX_BYTES + 1)
+    momento = datetime.now().astimezone()
+    try:
+        cert = nfe_dfe.abrir_certificado(pfx, senha, momento)
+        cnpj_consulta = nfe_dfe.cnpj_da_consulta(cert, cnpj)
+        cliente = nfe_dfe.ClienteDFe(cert, ambiente)
+    except nfe_dfe.ErroConsulta as exc:
+        raise erro(422, exc.mensagem, exc.codigo) from None
+    del pfx, senha
+
+    linhas: list[dict] = []
+    a_consultar: list[dict] = []
+    vistas: set[str] = set()
+    for bruta in brutas:
+        try:
+            partes = ab.decompor_chave(bruta)
+        except ab.ErroAntecipacao as exc:
+            linhas.append({"chave": bruta[:60], "situacao": "invalida",
+                           "mensagem": exc.mensagem})
+            continue
+        if partes.chave in vistas:
+            linhas.append({"chave": partes.chave, "situacao": "repetida",
+                           "mensagem": "Repetida na lista colada."})
+            continue
+        vistas.add(partes.chave)
+        linha = {"chave": partes.chave, "situacao": "", "mensagem": "",
+                 "uf": partes.uf, "ano_mes": partes.ano_mes,
+                 "numero": partes.numero, "serie": partes.serie}
+        if partes.uf == ab.UF_DESTINO:
+            linha.update(situacao="fora_do_escopo",
+                         mensagem="Emitente da BA: fora do escopo interestadual.")
+        elif partes.modelo != "55":
+            linha.update(situacao="fora_do_escopo",
+                         mensagem="Não é NF-e modelo 55.")
+        else:
+            a_consultar.append(linha)
+        linhas.append(linha)
+
+    def _processar(store: AntecipacaoStore) -> dict:
+        config = store.configuracao()
+        parametros = ab.validar_parametros(metodo.strip(), autorizada,
+                                           config["componentes"])
+        if finalidade.strip() and finalidade.strip() not in ab.FINALIDADES:
+            raise ab.ErroAntecipacao("FINALIDADE_INVALIDA",
+                                     "Finalidade desconhecida.")
+        existentes = store.chaves_existentes([l["chave"] for l in a_consultar])
+        parada = ""
+        feitas = 0
+        for linha in a_consultar:
+            achada = existentes.get(linha["chave"])
+            if achada:
+                linha.update(situacao="duplicada", nota_id=achada["nota_id"],
+                             mensagem="Já importada ("
+                                      + ESTADOS.get(achada["estado"], "")
+                                      + "). Nada foi consultado.")
+                continue
+            if parada:
+                linha.update(situacao="nao_consultada", mensagem=parada)
+                continue
+            cota = store.cota_sefaz(cnpj_consulta, ambiente.nome,
+                                    limite=nd.LIMITE_POR_HORA,
+                                    situacao_bloqueio=nd.CONSUMO_INDEVIDO)
+            if cota["restantes"] <= 0:
+                parada = ("Limite de consultas deste CNPJ atingido "
+                          f"({nd.LIMITE_POR_HORA} por hora). Tente depois.")
+                if cota["bloqueado_ate"]:
+                    parada = ("A SEFAZ bloqueou as consultas deste CNPJ por "
+                              "1 hora. Nada foi consultado.")
+                linha.update(situacao="bloqueada", mensagem=parada,
+                             bloqueado_ate=cota["bloqueado_ate"])
+                continue
+            retorno = cliente.consultar_chave(linha["chave"], cnpj_consulta)
+            if retorno.situacao != nfe_dfe.SEM_CONEXAO:
+                feitas += 1
+                store.registrar_consulta_sefaz(
+                    cnpj=cnpj_consulta, chave=linha["chave"],
+                    ambiente=ambiente.nome, certificado=cert.impressao,
+                    **retorno.para_trilha(), **_quem(usuario))
+            linha.update(c_stat=retorno.c_stat, motivo_sefaz=retorno.motivo)
+            if retorno.situacao == nd.COMPLETA:
+                importada = _importar_conteudo(
+                    store, f"{linha['chave']}.xml", retorno.xml, parametros,
+                    finalidade.strip(), usuario)
+                importada.pop("arquivo", None)
+                importada.pop("chave", None)
+                linha.update(importada)
+                continue
+            linha.update(situacao=retorno.situacao, mensagem=retorno.mensagem)
+            if retorno.resumo:
+                linha["resumo"] = retorno.resumo
+            if retorno.situacao == nd.CONSUMO_INDEVIDO:
+                linha["situacao"] = "bloqueada"
+                parada = ("Não consultada: a SEFAZ bloqueou este CNPJ por "
+                          "1 hora.")
+            elif retorno.situacao in (nfe_dfe.SEM_CONEXAO, nfe_dfe.SEM_RESPOSTA,
+                                      nd.INDISPONIVEL):
+                parada = ("Não consultada: a busca parou na falha de "
+                          "comunicação com a SEFAZ.")
+        cota = store.cota_sefaz(cnpj_consulta, ambiente.nome,
+                                limite=nd.LIMITE_POR_HORA,
+                                situacao_bloqueio=nd.CONSUMO_INDEVIDO)
+        return {"consultas": feitas, "cota": cota}
+
+    feito = _executar(_processar)
+    contagem: dict[str, int] = {}
+    for linha in linhas:
+        contagem[linha["situacao"]] = contagem.get(linha["situacao"], 0) + 1
+    detalhar(request, f"CNPJ {cnpj_consulta}, {ambiente.nome}: "
+                      f"{feito['consultas']} consulta(s); "
+                      + ", ".join(f"{k}={v}" for k, v in sorted(contagem.items())))
+    return {"itens": linhas, "contagem": contagem,
+            "consultas": feito["consultas"], "cota": feito["cota"],
+            "cnpj": cnpj_consulta, **ambiente.para_tela(),
+            "certificado": {"titular": cert.razao_social,
+                            "valido_ate": cert.valido_ate.date().isoformat()}}
 
 
 # ----------------------------------------------------------------------

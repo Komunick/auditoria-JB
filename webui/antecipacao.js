@@ -97,17 +97,38 @@ Abas.registrar("antecipacao", (container) => {
           </table></div>
           <hr class="conc-divisor">
         </div>
-        <h3 class="pat-titulo">Conferir chaves de acesso</h3>
+        <h3 class="pat-titulo">Chaves de acesso</h3>
         <p class="dica">Cole várias chaves (linha, espaço ou vírgula). O sistema
            valida os 44 dígitos e diz quais já foram importadas e de quais
-           falta o XML. A chave não traz os produtos: buscar a nota na SEFAZ
-           pela chave exige o certificado da empresa e não faz parte desta
-           versão.</p>
+           falta o XML. A chave não traz os produtos: eles vêm do XML, enviado
+           acima ou buscado na SEFAZ com o certificado da empresa.</p>
         <div class="linha-form">
           <label>Chaves
             <textarea id="ant-chaves" rows="4" cols="60" spellcheck="false"></textarea>
           </label>
           <button id="ant-conferir" type="button">Conferir chaves</button>
+        </div>
+        <div id="ant-sefaz-area" class="oculto">
+          <p class="dica">Para <b>buscar na SEFAZ</b>, envie o certificado A1
+             da empresa destinatária. Ele é usado só nesta busca e não fica
+             guardado. Limite da SEFAZ: <span id="ant-s-limite"></span> chaves
+             por hora para cada CNPJ. A SEFAZ só entrega a nota completa se a
+             empresa já registrou a ciência da operação; sem isso vem só o
+             resumo e nada é importado.</p>
+          <div class="linha-form">
+            <label>Certificado A1 (.pfx)
+              <input id="ant-s-certificado" type="file" accept=".pfx,.p12,application/x-pkcs12">
+            </label>
+            <label>Senha do certificado
+              <input id="ant-s-senha" type="password" autocomplete="off">
+            </label>
+            <label title="Só quando a nota é de uma filial e o certificado é da matriz">CNPJ consultado (opcional)
+              <input id="ant-s-cnpj" type="text" inputmode="numeric" maxlength="18" placeholder="o do certificado">
+            </label>
+            <button id="ant-buscar-sefaz" class="botao-primario" type="button">Buscar na SEFAZ</button>
+            <span id="ant-s-status" class="status"></span>
+          </div>
+          <p class="dica" id="ant-s-ambiente"></p>
         </div>
         <div class="rolagem oculto" id="ant-chaves-caixa"><table id="ant-chaves-resultado">
           <thead><tr><th>Chave</th><th>UF</th><th>Mês</th><th>Nota</th>
@@ -246,6 +267,7 @@ Abas.registrar("antecipacao", (container) => {
     aprovar: Sessao.pode("antecipacao.aprovar"),
     configurar: Sessao.pode("antecipacao.configurar"),
     exportar: Sessao.pode("antecipacao.exportar"),
+    consultarSefaz: Sessao.pode("antecipacao.consultar_sefaz"),
   };
   let catalogo = null;
   let pagina = 1;
@@ -297,7 +319,11 @@ Abas.registrar("antecipacao", (container) => {
     importada: "conc-ok", aprovada: "conc-ok", duplicada: "conc-alerta",
     em_revisao: "conc-alerta", recusada: "conc-erro", invalido: "conc-erro",
     invalida: "conc-erro", repetida: "conc-alerta", falta_xml: "conc-alerta",
-    fora_do_escopo: "conc-erro",
+    fora_do_escopo: "conc-erro", resumo: "conc-alerta",
+    nao_localizada: "conc-alerta", rejeitada: "conc-erro",
+    bloqueada: "conc-erro", sem_conexao: "conc-erro", sem_resposta: "conc-erro",
+    indisponivel: "conc-erro", resposta_invalida: "conc-erro",
+    nao_consultada: "conc-alerta",
   }[s] || "");
 
   // ------------------------------------------------------------------
@@ -675,23 +701,84 @@ Abas.registrar("antecipacao", (container) => {
     }
   });
 
-  $("ant-conferir").addEventListener("click", async () => {
-    try {
-      const dados = await api("/api/antecipacao/chaves/conferir",
-        { json: { texto: $("ant-chaves").value } });
-      const rotulos = { importada: "Já importada", falta_xml: "Falta o XML",
-                        repetida: "Repetida", invalida: "Inválida",
-                        fora_do_escopo: "Fora do escopo" };
-      $("ant-chaves-caixa").classList.remove("oculto");
-      $("ant-chaves-resultado").querySelector("tbody").innerHTML = dados.itens.map((l) => `
+  function desenharChaves(itens, rotulos) {
+    $("ant-chaves-caixa").classList.remove("oculto");
+    $("ant-chaves-resultado").querySelector("tbody").innerHTML = itens.map((l) => {
+      const r = l.resumo;
+      const resumo = r ? `<div class="dica">Resumo da SEFAZ: ${esc(r.nome_emitente || "")}`
+        + `${r.emissao ? `, emitida em ${esc(dataBr(r.emissao))}` : ""}`
+        + `${r.valor ? `, ${esc(reais(r.valor))}` : ""}`
+        + `${r.situacao ? ` (${esc(r.situacao)})` : ""}</div>` : "";
+      const sefaz = l.c_stat ? `<div class="dica">SEFAZ ${esc(l.c_stat)}: ${esc(l.motivo_sefaz || "")}</div>` : "";
+      const valor = l.a_recolher ? `<div class="dica">${l.itens} item(ns)`
+        + `${l.pendentes ? `, ${l.pendentes} aguardando decisão` : ""}; a recolher `
+        + `${esc(l.a_recolher.texto)}</div>` : "";
+      return `
         <tr>
           <td>${esc(l.chave)}</td><td>${esc(l.uf || "")}</td>
           <td>${esc(compBr(l.ano_mes || ""))}</td>
           <td>${l.numero ? `${esc(l.numero)}/${esc(l.serie)}` : ""}</td>
-          <td class="${classeSituacao(l.situacao)}">${esc(rotulos[l.situacao] || l.situacao)}
-            <div class="dica">${esc(l.mensagem || "")}</div></td>
-        </tr>`).join("") || `<tr><td colspan="5">Nenhuma chave no texto.</td></tr>`;
+          <td class="ant-chave-situacao"><span class="${classeSituacao(l.situacao)}">${esc(rotulos[l.situacao] || l.situacao)}</span>
+            <div class="dica">${esc(l.mensagem || "")}</div>${valor}${resumo}${sefaz}</td>
+        </tr>`;
+    }).join("") || `<tr><td colspan="5">Nenhuma chave no texto.</td></tr>`;
+  }
+
+  $("ant-conferir").addEventListener("click", async () => {
+    try {
+      const dados = await api("/api/antecipacao/chaves/conferir",
+        { json: { texto: $("ant-chaves").value } });
+      desenharChaves(dados.itens, { importada: "Já importada", falta_xml: "Falta o XML",
+                                    repetida: "Repetida", invalida: "Inválida",
+                                    fora_do_escopo: "Fora do escopo" });
     } catch (erro) { toast(erro.message, "erro"); }
+  });
+
+  // Busca na SEFAZ pela chave (spec 029). O certificado vai no pedido e a
+  // senha sai do campo logo depois: nada disso fica na tela nem no navegador.
+  $("ant-buscar-sefaz").addEventListener("click", async () => {
+    const arquivo = $("ant-s-certificado").files[0];
+    if (!$("ant-chaves").value.trim()) { status("ant-s-status", "Cole as chaves acima.", "erro"); return; }
+    if (!arquivo) { status("ant-s-status", "Selecione o certificado A1 (.pfx).", "erro"); return; }
+    if (!$("ant-s-senha").value) { status("ant-s-status", "Digite a senha do certificado.", "erro"); return; }
+    const sefaz = catalogo.sefaz;
+    const ok = await confirmar("Buscar na SEFAZ",
+      `Buscar as notas na SEFAZ (${sefaz.rotulo}) com o certificado enviado? `
+      + `Cada chave consultada conta no limite de ${sefaz.limite_por_hora} por hora do CNPJ.`);
+    if (!ok) return;
+    const corpo = new FormData();
+    corpo.append("chaves", $("ant-chaves").value);
+    corpo.append("certificado", arquivo);
+    corpo.append("senha", $("ant-s-senha").value);
+    corpo.append("cnpj", $("ant-s-cnpj").value);
+    corpo.append("metodo", $("ant-i-metodo").value);
+    corpo.append("finalidade", $("ant-i-finalidade").value);
+    corpo.append("presuncao", $("ant-i-presuncao").checked ? "1" : "");
+    $("ant-s-senha").value = "";
+    status("ant-s-status", "Consultando a SEFAZ…");
+    $("ant-buscar-sefaz").disabled = true;
+    try {
+      const dados = await api("/api/antecipacao/chaves/buscar", { method: "POST", body: corpo });
+      desenharChaves(dados.itens, {
+        importada: "Importada", duplicada: "Já importada", recusada: "Fora do escopo",
+        invalido: "Arquivo inválido", repetida: "Repetida", invalida: "Chave inválida",
+        fora_do_escopo: "Fora do escopo", resumo: "Só o resumo",
+        nao_localizada: "Não localizada", rejeitada: "Recusada pela SEFAZ",
+        bloqueada: "Bloqueada", sem_conexao: "Sem conexão",
+        sem_resposta: "Sem resposta", indisponivel: "SEFAZ fora do ar",
+        resposta_invalida: "Resposta inválida", nao_consultada: "Não consultada" });
+      const c = dados.contagem;
+      status("ant-s-status",
+        `${c.importada || 0} importada(s), ${c.resumo || 0} só com o resumo; `
+        + `${dados.consultas} consulta(s) feita(s), restam ${dados.cota.restantes} nesta hora `
+        + `para o CNPJ ${cnpjBr(dados.cnpj)}.`, c.importada ? "ok" : "");
+      $("ant-s-certificado").value = "";
+      if (c.importada) carregarEmpresas();
+    } catch (erro) {
+      status("ant-s-status", erro.message, "erro");
+    } finally {
+      $("ant-buscar-sefaz").disabled = false;
+    }
   });
 
   // ------------------------------------------------------------------
@@ -890,6 +977,14 @@ Abas.registrar("antecipacao", (container) => {
     opcoes($("ant-p-metodo"), catalogo.metodos);
     preencherParametros(catalogo.configuracao);
     $("ant-importar-area").classList.toggle("oculto", !pode.importar);
+    const sefaz = catalogo.sefaz || {};
+    $("ant-sefaz-area").classList.toggle("oculto",
+      !(sefaz.disponivel && pode.consultarSefaz && pode.importar));
+    if (sefaz.disponivel) {
+      $("ant-s-limite").textContent = sefaz.chaves_por_pedido;
+      $("ant-s-ambiente").textContent =
+        `Ambiente da SEFAZ ligado neste servidor: ${sefaz.rotulo} (${sefaz.host}).`;
+    }
     $("ant-config-area").classList.toggle("oculto", !pode.configurar);
     $("ant-exportar").classList.toggle("oculto", !pode.exportar);
     await carregarEmpresas();
