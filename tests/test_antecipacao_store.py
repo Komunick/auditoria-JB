@@ -419,9 +419,91 @@ def main() -> int:
     conn.close()
     migrado = AntecipacaoStore(antigo)
     checar(migrado.empresas()[0]["credenciada"] == 0, "migracao do schema 1")
+    # O banco antigo tambem ganha a trilha de consultas a SEFAZ (schema 3).
+    checar(migrado.contar("consulta_sefaz") == 0, "schema 3 no banco antigo")
     migrado.fechar()
+
+    consultas_sefaz(os.path.join(pasta, "consultas.db"))
     print("OK - antecipacao store: duplicidade, revisao, aprovacao, totais e trilha")
     return 0
+
+
+def consultas_sefaz(caminho: str) -> None:
+    """Trilha e cota das consultas a SEFAZ pela chave (spec 029)."""
+    from datetime import datetime, timedelta, timezone
+
+    store = AntecipacaoStore(caminho)
+    cnpj, filial = "11222333000181", "11222333000262"
+    t0 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+    def cota(doc=cnpj, quando=t0, ambiente="producao"):
+        return store.cota_sefaz(doc, ambiente, limite=20,
+                                situacao_bloqueio="consumo_indevido",
+                                momento=quando)
+
+    def registrar(minuto: int, situacao: str = "nao_localizada", doc=cnpj,
+                  ambiente="producao", c_stat="137"):
+        store.registrar_consulta_sefaz(
+            cnpj=doc, chave=fab.chave("SP", 500 + minuto), ambiente=ambiente,
+            situacao=situacao, c_stat=c_stat, motivo="x" * 400,
+            certificado="a" * 80, momento=t0 + timedelta(minutes=minuto), **QUEM)
+
+    checar(cota() == {"usadas": 0, "restantes": 20, "bloqueado_ate": None}, cota())
+    for minuto in range(19):
+        registrar(minuto)
+    checar(cota(quando=t0 + timedelta(minutes=19))["restantes"] == 1, "19 usadas")
+    registrar(19)
+    # CA-06: com 20 na ultima hora, nao resta nenhuma.
+    c = cota(quando=t0 + timedelta(minutes=20))
+    checar(c["usadas"] == 20 and c["restantes"] == 0 and c["bloqueado_ate"] is None, c)
+    # A cota e' por CNPJ de 14 digitos e por ambiente.
+    checar(cota(doc=filial, quando=t0 + timedelta(minutes=20))["restantes"] == 20,
+           "filial tem cota propria")
+    checar(cota(quando=t0 + timedelta(minutes=20),
+                ambiente="homologacao")["restantes"] == 20, "ambiente separado")
+    # A janela e' de uma hora corrida: a primeira consulta sai aos 60 min.
+    checar(cota(quando=t0 + timedelta(minutes=59))["restantes"] == 0, "59 min")
+    checar(cota(quando=t0 + timedelta(minutes=60, seconds=1))["restantes"] == 1,
+           "passou uma hora da primeira")
+    checar(cota(quando=t0 + timedelta(hours=3))["restantes"] == 20, "3 horas depois")
+
+    # CA-07: depois de um 656, uma hora sem consultar, ainda que haja cota.
+    registrar(0, "consumo_indevido", doc=filial, c_stat="656")
+    c = cota(doc=filial, quando=t0 + timedelta(minutes=30))
+    checar(c["restantes"] == 0 and c["usadas"] == 1
+           and c["bloqueado_ate"] == "2026-11-30T13:00:00+00:00", c)
+    checar(cota(doc=filial, quando=t0 + timedelta(minutes=61))["restantes"] == 20,
+           "bloqueio vence em 1 hora")
+
+    # Textos cortados; a trilha guarda o essencial e nada do certificado alem
+    # da impressao digital.
+    linha = store.consultas_sefaz(1)[0]
+    checar(linha["cnpj"] == filial and linha["c_stat"] == "656"
+           and len(linha["motivo"]) == 255 and linha["usuario_login"] == "ana",
+           linha)
+    checar(store.contar("consulta_sefaz") == 21, store.contar("consulta_sefaz"))
+
+    # CA-14: a trilha nao aceita alteracao nem exclusao.
+    for comando in ("UPDATE consulta_sefaz SET situacao='x'",
+                    "DELETE FROM consulta_sefaz"):
+        try:
+            store._conn.execute(comando)
+            checar(False, f"deveria recusar: {comando}")
+        except sqlite3.IntegrityError as exc:
+            checar("imutavel" in str(exc), exc)
+    store.fechar()
+
+    # Banco do schema 2 (sem a tabela) abre, ganha a tabela e a versao 3.
+    conn = sqlite3.connect(caminho)
+    conn.execute("DROP TABLE consulta_sefaz")
+    conn.execute("PRAGMA user_version=2")
+    conn.commit()
+    conn.close()
+    reaberto = AntecipacaoStore(caminho)
+    checar(reaberto.contar("consulta_sefaz") == 0, "tabela recriada")
+    checar(reaberto._conn.execute("PRAGMA user_version").fetchone()[0] == 3,
+           "versao do schema")
+    reaberto.fechar()
 
 
 if __name__ == "__main__":

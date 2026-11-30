@@ -277,6 +277,12 @@ CATALOGO: tuple[Permissao, ...] = (
               GRUPO_ANTECIPACAO,
               "Baixar a planilha com a memoria de calculo por item e os "
               "totais por empresa e periodo."),
+    # Spec 029: usa o certificado A1 do cliente para consultar a SEFAZ.
+    Permissao("antecipacao.consultar_sefaz", "Buscar notas na SEFAZ pela chave",
+              GRUPO_ANTECIPACAO,
+              "Consultar a NF-e no Ambiente Nacional pela chave de acesso, "
+              "com o certificado A1 do cliente enviado na hora (nao fica "
+              "guardado). Precisa tambem de Importar XML de NF-e."),
 
     # Administracao
     Permissao("admin.usuarios", "Administrar usuarios e permissoes",

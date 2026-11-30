@@ -127,7 +127,8 @@ separadamente, `antecipacao.importar`, `.revisar`, `.aprovar`, `.configurar` e
 revisar e aprovar são passos de pessoas que podem ser diferentes.
 
 - Entrada: XML de NF-e (vários por envio). A chave de acesso sozinha não traz
-  os produtos; a consulta à SEFAZ pela chave **não** faz parte desta versão.
+  os produtos; a busca na SEFAZ pela chave é opcional e nasce desligada (ver
+  "Busca na SEFAZ pela chave", abaixo).
 - Toda nota nasce **em revisão**. Item com exceção (ST, isenção, redução de
   base, FCP, CFOP interno, dado faltante, sem destaque) fica sem decisão até
   alguém decidir, com motivo. Só nota **aprovada** entra no total a recolher.
@@ -147,8 +148,36 @@ revisar e aprovar são passos de pessoas que podem ser diferentes.
   de alíquota não muda de valor: cadastra-se nova vigência.
 
 O schema do `antecipacao.db` é criado sozinho na primeira abertura e migrado
-sozinho (schema 2 acrescenta o credenciamento da empresa). Não há dependência
-nova nem variável de ambiente nova.
+sozinho (schema 2 acrescenta o credenciamento da empresa; schema 3, a trilha
+das consultas à SEFAZ). Não há dependência nova.
+
+### Busca na SEFAZ pela chave (spec 029)
+
+Desligada por padrão. Com ela ligada, quem tem `antecipacao.consultar_sefaz` e
+`antecipacao.importar` cola as chaves, envia o certificado A1 (`.pfx` e senha)
+da empresa destinatária e o sistema consulta o Ambiente Nacional da NF-e
+(`NFeDistribuicaoDFe`, consulta por chave). O certificado fica só na memória
+do pedido: não vai para banco, disco nem log.
+
+| Variável | Para quê |
+|---|---|
+| `AUDITORIA_NFE_DFE_AMBIENTE` | `producao` ou `homologacao`. Sem ela, a busca não aparece na tela e a rota responde 409 |
+| `AUDITORIA_NFE_DFE_TIMEOUT` | segundos de espera por resposta (padrão 30, teto 120) |
+| `AUDITORIA_NFE_DFE_CA_EXTRA` | arquivo PEM com a cadeia do servidor da SEFAZ, se ela não estiver no sistema operacional |
+| `AUDITORIA_NFE_DFE_URL` | só para testes; fora de `www1.nfe.fazenda.gov.br` e `hom1.nfe.fazenda.gov.br` o servidor recusa |
+
+O que quem usa precisa saber:
+
+- A SEFAZ só entrega a nota completa ao destinatário que já registrou a
+  ciência da operação. Sem isso vem só o resumo e nada é importado. Este
+  sistema **não** registra manifestação.
+- Só notas dos últimos 90 dias.
+- Limite de 20 consultas por hora para cada CNPJ. O sistema conta o que saiu
+  dele e para antes; outro programa do cliente que use o mesmo serviço gasta a
+  mesma cota. Depois de um bloqueio da SEFAZ (656), o CNPJ fica 1 hora sem
+  consultar.
+- As notas de compra reais só existem em `producao`. A consulta é somente
+  leitura.
 
 ## Patrimônio (aba 7)
 

@@ -274,6 +274,11 @@ ACOES: dict[str, Acao] = dict((
        CAT_DOWNLOAD, "antecipacao.exportar", "antecipacao"),
     _a("antecipacao.danfe", "Abriu o DANFE de nota da Antecipacao ICMS-BA",
        CAT_DOWNLOAD, aba="antecipacao"),
+    # Spec 029. O detalhe leva so contagens e o CNPJ consultado: nunca a
+    # senha nem dado do certificado alem do CNPJ.
+    _a("antecipacao.consultar_sefaz",
+       "Buscou NF-e na SEFAZ pela chave (Antecipacao ICMS-BA)",
+       CAT_PROCESSAMENTO, "antecipacao.consultar_sefaz", "antecipacao"),
 
     # ------------------------------------------------------------------
     # Administracao

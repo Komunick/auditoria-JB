@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from ..core import antecipacao_ba as ab
 
-VERSAO_SCHEMA = 2
+VERSAO_SCHEMA = 3
 
 ESTADO_REVISAO = "em_revisao"
 ESTADO_APROVADA = "aprovada"
@@ -167,6 +167,22 @@ CREATE TABLE IF NOT EXISTS evento (
   usuario_login TEXT NOT NULL,
   criado_em TEXT NOT NULL
 );
+
+-- Schema 3 (spec 029): cada consulta a SEFAZ pela chave que saiu daqui.
+-- Serve de trilha e de contador do limite por hora; nunca muda.
+CREATE TABLE IF NOT EXISTS consulta_sefaz (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cnpj TEXT NOT NULL,
+  chave TEXT NOT NULL,
+  ambiente TEXT NOT NULL,
+  situacao TEXT NOT NULL,
+  c_stat TEXT NOT NULL DEFAULT '',
+  motivo TEXT NOT NULL DEFAULT '',
+  certificado TEXT NOT NULL DEFAULT '',
+  usuario_id INTEGER NOT NULL DEFAULT 0,
+  usuario_login TEXT NOT NULL,
+  criado_em TEXT NOT NULL
+);
 """
 
 _INDICES = """
@@ -175,6 +191,7 @@ CREATE INDEX IF NOT EXISTS idx_nota_empresa ON nota(cnpj_dest, competencia);
 CREATE INDEX IF NOT EXISTS idx_nota_estado ON nota(estado, competencia);
 CREATE INDEX IF NOT EXISTS idx_item_nota ON item(nota_id, ordem);
 CREATE INDEX IF NOT EXISTS idx_evento_nota ON evento(nota_id, id);
+CREATE INDEX IF NOT EXISTS idx_consulta_cnpj ON consulta_sefaz(cnpj, criado_em);
 """
 
 _TRIGGERS = """
@@ -209,6 +226,15 @@ CREATE TRIGGER IF NOT EXISTS trg_item_de_nota_aprovada
 BEFORE UPDATE ON item
 WHEN (SELECT estado FROM nota WHERE id = OLD.nota_id) = 'aprovada' BEGIN
   SELECT RAISE(ABORT, 'Item de nota aprovada e imutavel: reabra a nota.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_consulta_sefaz_sem_update
+BEFORE UPDATE ON consulta_sefaz BEGIN
+  SELECT RAISE(ABORT, 'Consulta a SEFAZ e imutavel: UPDATE nao e permitido.');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_consulta_sefaz_sem_delete
+BEFORE DELETE ON consulta_sefaz BEGIN
+  SELECT RAISE(ABORT, 'Consulta a SEFAZ e imutavel: DELETE nao e permitido.');
 END;
 """
 
@@ -279,7 +305,7 @@ class AntecipacaoStore:
 
     def contar(self, tabela: str) -> int:
         if tabela not in {"aliquota", "configuracao", "empresa", "nota",
-                          "item", "evento"}:
+                          "item", "evento", "consulta_sefaz"}:
             raise ValueError(f"Tabela desconhecida: {tabela}")
         return self._conn.execute(
             f"SELECT COUNT(*) AS n FROM {tabela}").fetchone()["n"]
@@ -1035,6 +1061,59 @@ class AntecipacaoStore:
             "SELECT tipo, detalhe, chave, usuario_login, criado_em FROM evento"
             " WHERE tipo NOT IN ('nota_importada','nota_alterada',"
             " 'itens_alterados','nota_aprovada','nota_reaberta')"
+            " ORDER BY id DESC LIMIT ?", (max(1, min(int(limite), 500)),))]
+
+
+    # ------------------------------------------------------------------
+    # Consultas a SEFAZ pela chave (spec 029)
+
+    def registrar_consulta_sefaz(self, *, cnpj: str, chave: str, ambiente: str,
+                                 situacao: str, c_stat: str = "",
+                                 motivo: str = "", certificado: str = "",
+                                 usuario_id: int = 0, usuario_login: str = "",
+                                 momento: datetime | None = None) -> None:
+        """Grava UMA consulta que saiu daqui. So digitos e textos curtos:
+        nada do certificado alem da impressao digital."""
+        quando = (momento or datetime.now(timezone.utc)).astimezone(
+            timezone.utc).isoformat(timespec="seconds")
+        self._transacao(lambda conn: conn.execute(
+            "INSERT INTO consulta_sefaz(cnpj, chave, ambiente, situacao,"
+            " c_stat, motivo, certificado, usuario_id, usuario_login,"
+            " criado_em) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (cnpj, chave, ambiente, situacao, c_stat[:3], motivo[:255],
+             certificado[:64], int(usuario_id or 0), usuario_login or "?",
+             quando)))
+
+    def cota_sefaz(self, cnpj: str, ambiente: str, *, limite: int,
+                   situacao_bloqueio: str,
+                   momento: datetime | None = None) -> dict:
+        """Quanto ainda da para consultar este CNPJ sem risco de bloqueio.
+
+        Conta o que saiu daqui na ultima hora. Depois de um bloqueio da SEFAZ
+        (656), o CNPJ fica 1 hora sem consultar: tentar antes reinicia a
+        contagem do lado de la (NT 2014.002, 3.11.4.2)."""
+        agora_utc = (momento or datetime.now(timezone.utc)).astimezone(
+            timezone.utc)
+        desde = (agora_utc - timedelta(hours=1)).isoformat(timespec="seconds")
+        linhas = self._conn.execute(
+            "SELECT situacao, criado_em FROM consulta_sefaz WHERE cnpj=?"
+            " AND ambiente=? AND criado_em > ? ORDER BY id",
+            (cnpj, ambiente, desde)).fetchall()
+        bloqueios = [l["criado_em"] for l in linhas
+                     if l["situacao"] == situacao_bloqueio]
+        liberado_em = None
+        if bloqueios:
+            liberado_em = (datetime.fromisoformat(bloqueios[-1])
+                           + timedelta(hours=1)).isoformat(timespec="seconds")
+        usadas = len(linhas)
+        return {"usadas": usadas,
+                "restantes": 0 if bloqueios else max(0, limite - usadas),
+                "bloqueado_ate": liberado_em}
+
+    def consultas_sefaz(self, limite: int = 100) -> list[dict]:
+        return [dict(l) for l in self._conn.execute(
+            "SELECT cnpj, chave, ambiente, situacao, c_stat, motivo,"
+            " usuario_login, criado_em FROM consulta_sefaz"
             " ORDER BY id DESC LIMIT ?", (max(1, min(int(limite), 500)),))]
 
 
