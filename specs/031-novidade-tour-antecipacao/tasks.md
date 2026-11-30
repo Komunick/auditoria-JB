@@ -1,0 +1,21 @@
+# Tasks — Spec 031 (Aviso de novidade e tour da aba 11)
+
+**Input**: `spec.md` desta pasta. Evidências em `validacao.md`.
+
+- [x] D001 `webui/tour.js`: lista de novidades (quem vê, dispensa por
+  usuário, tolerância a navegador sem armazenamento, desenho do aviso) e
+  motor do tour (destaque, posição da caixa, teclado, foco).
+- [x] D002 `webui/antecipacao.js`: os nove passos, `iniciarTourAntecipacao` e
+  o botão "Como usar esta ferramenta".
+- [x] D003 `webui/inicio.js` e `webui/index.html`: lugar do aviso na Central
+  e carga do script na ordem certa.
+- [x] D004 `webui/estilo.css`: aviso e tour com os tokens dos dois temas.
+- [x] D005 `tests/test_tour_ui.py`.
+- [x] D006 Suíte completa, mutação e conferência no navegador.
+- [x] D007 Registro, nas specs 027, 029 e 030, do deploy de 30/11/2026 e da
+  ativação da busca.
+
+## Pendente (não é desta entrega)
+
+- [ ] D008 Merge, promoção e deploy, com autorização da direção. O deploy
+  automático tira o site do ar por cerca de 5 minutos.
