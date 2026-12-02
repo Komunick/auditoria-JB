@@ -61,3 +61,25 @@ frete, dois itens):
 - PR #58 para `dev`. Merge na `dev` e promoção para a `main` autorizados pela
   direção em 30/11/2026, junto com a conversão das 35 notas em revisão para
   antecipação parcial ("pode publicar e fazer as duas outras ideias").
+- PR #58 mesclado na `dev` (`900a39c`) e PR #59 na `main` (`fdb0e1c`). Deploy
+  automático concluído em 30/11/2026 às 15:54 (hora de Salvador): na VM, 119
+  testes aprovados, 2 pulados (Firebird) e 1 não aplicável; os arquivos da
+  tela no ar conferidos contra a `main`. A busca na SEFAZ continuou ligada.
+
+## Depois da publicação: conversão das notas em revisão
+
+O "Não testado" acima descreve o estado antes do deploy. Logo depois dele, com
+a mesma autorização:
+
+- Cópia do banco da antecipação feita no servidor antes de qualquer mudança.
+- As 35 notas em revisão passaram para antecipação parcial pela regra do
+  próprio sistema (`AntecipacaoStore.alterar_nota`, a mesma troca de tipo de
+  cálculo da tela). Cada nota foi recalculada e ganhou um evento
+  `nota_alterada` na trilha, em nome de "komunick (pedido da direção,
+  30/11/2026)". Nenhuma nota aprovada foi tocada (não havia).
+- Soma dos itens das 35 notas: R$ 27.237,75 com a conta do DIFAL, R$ 22.749,89
+  com a antecipação parcial.
+- A nota citada no áudio ficou em R$ 573,14: é a soma dos 30 itens, cada um
+  arredondado a centavos. A conta direta sobre o total dá R$ 573,11 (CA-01).
+- Todas as notas são de empresa do Simples não credenciada, por isso a tela
+  não mostra a redução simulada de 20%.

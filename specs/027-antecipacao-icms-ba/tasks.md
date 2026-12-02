@@ -86,7 +86,9 @@ Respostas registradas na spec; P-01 e P-08 confirmadas no mesmo dia.
   `cdcc8eb`, PR #55): na VM, 118 testes aprovados, 2 pulados (Firebird) e 1 não
   aplicável; site conferido contra a `main`.
 - [ ] A030 Concessão das permissões da aba 11, pelo administrador. Hoje só
-  administrador vê a aba.
+  administrador vê a aba. Em 30/11/2026 a pessoa da equipe fiscal citada no
+  pedido já era administradora: nenhuma permissão mudou, e ela recebeu o
+  aviso e o tour da spec 031.
 - [x] A029 PR #50 para `dev`. Merge na `dev` e promoção para a `main` autorizados
   pela direção em 30/11/2026; sem Linear. O ciclo do deploy automático precisa
   ser conferido no servidor.
