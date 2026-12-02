@@ -17,8 +17,9 @@
 
 ## Pendente (não é desta entrega)
 
-- [ ] D008 Merge, promoção e deploy, com autorização da direção. O deploy
-  automático tira o site do ar por cerca de 5 minutos.
+- [x] D008 Deploy automático concluído em 30/11/2026, por volta das 12:10
+  (hora de Salvador), com a `main` em `c1932a0` (PR #57). O site ficou cerca
+  de 5 minutos fora do ar e foi conferido contra a `main`.
 - [x] D009 PR #56 para `dev`. Merge na `dev` e promoção para a `main` autorizados
   pela direção em 30/11/2026; sem Linear. O ciclo do deploy automático precisa
   ser conferido no servidor.
