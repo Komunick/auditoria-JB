@@ -314,6 +314,15 @@ def main() -> int:
            and linha["reducao_simulada"] is None
            and linha["aprovado_com_reducao"] is None, linha)
     checar(linha["vencimento_referencia"] == "2026-11-25", linha)
+    # Spec 033: a nota leva a propria reducao simulada, na lista e no detalhe.
+    # Aqui e' DIFAL em empresa credenciada: sem valor, e o motivo dito.
+    for nota in (bruno.get(f"{API}/notas").json()["itens"][0],
+                 bruno.get(f"{API}/notas/{ids['1']}").json()):
+        checar(nota["reducao"]["valor"] is None
+               and nota["reducao"]["com_reducao"] is None
+               and nota["reducao"]["motivo"] == "sem_antecipacao_parcial"
+               and nota["reducao"]["percentual"] == "20"
+               and nota["reducao"]["vencimento"] == "2026-11-25", nota["reducao"])
     checar(bruno.get(f"{API}/resumo",
                      params={"competencia": "xx"}).status_code == 422,
            "competencia invalida no filtro")
