@@ -147,8 +147,9 @@ def main() -> int:
                presuncao="1")
     checar(r.status_code == 200, f"importar: {r.status_code} {r.text[:300]}")
     corpo = r.json()
+    # A nota de fornecedor da Bahia e' guardada sem conta (spec 034).
     checar(corpo["contagem"] == {"importada": 3, "duplicada": 1,
-                                 "recusada": 1, "invalido": 1},
+                                 "sem_antecipacao": 1, "invalido": 1},
            corpo["contagem"])
     por_arquivo = {i["arquivo"]: i for i in corpo["itens"]}
     checar(por_arquivo["sp.xml"]["a_recolher"]["centavos"] == 16981,
@@ -159,14 +160,51 @@ def main() -> int:
            por_arquivo["importado.xml"])
     checar("já importada" in por_arquivo["sp-de-novo.xml"]["mensagem"].lower(),
            por_arquivo["sp-de-novo.xml"])
-    checar("fora do escopo" in por_arquivo["interna.xml"]["mensagem"].lower(),
-           por_arquivo["interna.xml"])
+    interna = por_arquivo["interna.xml"]
+    checar(interna["situacao"] == "sem_antecipacao" and interna["uf"] == "BA"
+           and "bahia" in interna["mensagem"].lower()
+           and "a_recolher" not in interna, interna)
+    checar(por_arquivo["sp.xml"]["uf"] == "SP", por_arquivo["sp.xml"])
 
     origens = os.path.join(_TMP, "antecipacao", "origens")
-    checar(len(os.listdir(origens)) == 3,
-           f"so as 3 notas importadas guardam XML: {os.listdir(origens)}")
+    checar(len(os.listdir(origens)) == 4,
+           f"as 3 importadas e a da Bahia guardam XML: {os.listdir(origens)}")
 
-    notas = ana.get(f"{API}/notas").json()
+    # Origem do fornecedor (spec 034): a lista separa o que e' e o que nao e'
+    # da Bahia; a nota da Bahia nao tem conta, revisao nem aprovacao.
+    todas = ana.get(f"{API}/notas").json()
+    checar(todas["total"] == 4
+           and todas["origens"] == {"todas": 4, "ba": 1, "fora": 3}, todas["origens"])
+    da_bahia = ana.get(f"{API}/notas?origem=ba").json()
+    checar(da_bahia["total"] == 1 and da_bahia["itens"][0]["sem_antecipacao"]
+           and da_bahia["itens"][0]["estado"] == "sem_antecipacao"
+           and da_bahia["itens"][0]["uf_origem"] == "BA", da_bahia["itens"])
+    checar(ana.get(f"{API}/notas?uf=BA").json()["total"] == 1
+           and ana.get(f"{API}/notas?uf=GO").json()["total"] == 1
+           and ana.get(f"{API}/notas?fornecedor=FICTICIO").json()["total"] == 4
+           and ana.get(f"{API}/notas?pendentes=true").json()["total"]
+           == sum(1 for n in todas["itens"] if n["pendentes"]), "filtros da lista")
+    checar(ana.get(f"{API}/notas?origem=marte").status_code == 422
+           and ana.get(f"{API}/notas?uf=ZZ").status_code == 422, "filtro invalido")
+    bahia = ana.get(f"{API}/notas/{da_bahia['itens'][0]['id']}").json()
+    checar(bahia["sem_antecipacao"] and bahia["pendentes"] == 0
+           and bahia["a_recolher"]["centavos"] == 0 and bahia["tem_xml"]
+           and bahia["lista_itens"][0]["memoria"]["valor_operacao"], bahia)
+    r = adm.post(f"{API}/notas/{bahia['id']}/aprovar",
+                 json={"revision": bahia["revision"]})
+    checar(r.status_code == 409 and "Bahia" in r.text, f"aprovar a da Bahia: {r.text}")
+    catalogo = ana.get(f"{API}/catalogo").json()
+    checar("BA" in catalogo["ufs"] and "BA" not in catalogo["ufs_origem"]
+           and any(e["chave"] == "sem_antecipacao" for e in catalogo["estados"]),
+           "catalogo: UFs do filtro e a situacao nova")
+    checar(all(l["notas"] == 3 for l in ana.get(f"{API}/resumo").json()["itens"]),
+           "os totais nao contam a nota da Bahia")
+    r = ana.post(f"{API}/notas/{bahia['id']}/excluir",
+                 json={"revision": bahia["revision"], "motivo": "so para o teste"})
+    checar(r.status_code == 200 and len(os.listdir(origens)) == 3,
+           f"excluir a da Bahia leva o XML junto: {r.text}")
+
+    notas = ana.get(f"{API}/notas?origem=fora").json()
     checar(notas["total"] == 3, notas["total"])
     ids = {n["numero"]: n["id"] for n in notas["itens"]}
     checar(all(n["estado"] == "em_revisao" for n in notas["itens"]),
@@ -413,8 +451,10 @@ def main() -> int:
     r = bruno.post(f"{API}/chaves/conferir", json={"texto": texto})
     checar(r.status_code == 200, r.text)
     situacoes = [i["situacao"] for i in r.json()["itens"]]
+    # Chave da Bahia: falta o XML, como qualquer outra (spec 034).
     checar(situacoes == ["importada", "falta_xml", "repetida", "invalida",
-                         "fora_do_escopo"], situacoes)
+                         "falta_xml"], situacoes)
+    checar("Bahia" in r.json()["itens"][4]["mensagem"], r.json()["itens"][4])
     checar(r.json()["itens"][1]["uf"] == "PE"
            and r.json()["itens"][1]["numero"] == "77", r.json()["itens"][1])
 

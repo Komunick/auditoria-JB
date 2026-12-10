@@ -138,7 +138,7 @@ assert.strictEqual(estreita.left, 12);
 
 // Os passos.
 const passos = run('TOUR_ANTECIPACAO');
-assert.strictEqual(passos.length, 9);
+assert.strictEqual(passos.length, 10);
 for (const p of passos) {
   assert.ok(p.titulo && p.texto && p.texto.length > 40, 'passo com titulo e texto: ' + p.titulo);
   assert.ok(Array.isArray(p.alvo) && p.alvo.length >= 1, 'passo com alvo: ' + p.titulo);

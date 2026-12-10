@@ -465,7 +465,13 @@ def main() -> int:
 
     um = [fab.item(p_icms="7.00", v_icms="70.00")]
     checar(recusa(fab.xml_nfe(um)) is None, "nota boa nao pode ser recusada")
-    checar(recusa(fab.xml_nfe(um, uf="BA")) == ab.R_ORIGEM_BA, "origem BA")
+    # Fornecedor da Bahia nao e' recusado (spec 034): entra sem conta.
+    da_bahia = ler_nfe(fab.xml_nfe(um, uf="BA"))
+    checar(ab.recusa_da_nota(da_bahia) is None, "origem BA nao e' recusada")
+    checar(ab.sem_antecipacao(da_bahia) == ab.MOTIVO_ORIGEM_BA,
+           "origem BA fica sem antecipacao")
+    checar(ab.sem_antecipacao(ler_nfe(fab.xml_nfe(um))) is None,
+           "nota de fora da Bahia tem conta")
     checar(recusa(fab.xml_nfe(um, uf_dest="SP", uf="GO")) == ab.R_DESTINO,
            "destino fora da BA")
     checar(recusa(fab.xml_nfe(um, cstat="101")) == ab.R_SITUACAO, "cancelada")
