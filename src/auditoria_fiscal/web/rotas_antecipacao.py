@@ -138,6 +138,16 @@ def _nota_json(linha: dict) -> dict:
         "credenciada": bool(linha.get("credenciada")),
         "valor_total": dinheiro(linha["valor_total"]),
         "a_recolher": dinheiro(linha["a_recolher"]),
+        # Reducao simulada da nota (P-04): `valor` e `com_reducao` so existem
+        # quando ela se aplica; senao `motivo` diz por que nao.
+        "reducao": {
+            "percentual": linha["reducao_percentual"],
+            "parcial": dinheiro(linha["parcial"]),
+            "valor": dinheiro(linha["reducao_simulada"]),
+            "com_reducao": dinheiro(linha["a_recolher_com_reducao"]),
+            "motivo": linha["reducao_motivo"],
+            "vencimento": linha["vencimento_referencia"],
+        },
         "itens": linha.get("itens") if isinstance(linha.get("itens"), int) else None,
         "pendentes": linha.get("pendentes", 0),
         "revision": linha["revision"],
@@ -292,6 +302,7 @@ def resumo(cnpj: str = "", competencia: str = "",
         "em_revisao": dinheiro(l["em_revisao"]),
         "reducao_percentual": l["reducao_percentual"],
         "reducao_simulada": dinheiro(l["reducao_simulada"]),
+        "reducao_motivo": l["reducao_motivo"],
         "aprovado_com_reducao": dinheiro(l["aprovado_com_reducao"]),
         "vencimento_referencia": l["vencimento_referencia"],
     } for l in linhas]}

@@ -86,6 +86,37 @@ function iniciarTourAntecipacao() {
   } });
 }
 
+/* Redução simulada da nota, em uma frase (spec 033). Os números vêm prontos do
+   servidor; quando a redução não se aplica, devolve "". */
+function textoReducaoAntecipacao(nota) {
+  const r = nota.reducao;
+  if (!r || !r.valor || !r.com_reducao) return "";
+  const [ano, mes, dia] = String(r.vencimento || "").split("-");
+  const prazo = dia ? ` pagando até ${dia}/${mes}/${ano}` : "";
+  return `Com a redução de ${String(r.percentual).replace(".", ",")}% (simulação,`
+    + `${prazo}): ${r.com_reducao.texto}`;
+}
+
+/* O que a tela responde ao "Aprovar nota" (spec 033). Item aguardando decisão
+   não entra na soma e a nota não é aprovada com ele: perguntar se "o valor de
+   R$ 0,00 passa a contar" escondia o motivo. Com pendência, não há pergunta,
+   só o que falta fazer. */
+function perguntaAprovacaoAntecipacao(nota) {
+  const total = nota.a_recolher ? nota.a_recolher.texto : "—";
+  const n = Number(nota.pendentes) || 0;
+  if (n) {
+    return { pode: false, mensagem:
+      `${n === 1 ? "1 item aguarda" : `${n} itens aguardam`} decisão e não `
+      + `${n === 1 ? "entra" : "entram"} na soma; por isso o total da nota está em ${total}. `
+      + "Defina a finalidade ou a decisão desses itens e clique em "
+      + "\"Aplicar aos selecionados\" antes de aprovar." };
+  }
+  const reducao = textoReducaoAntecipacao(nota);
+  return { pode: true, mensagem:
+    `O valor de ${total} passa a contar no total a recolher da empresa.`
+    + `${reducao ? ` ${reducao}.` : ""} Confirma?` };
+}
+
 Abas.registrar("antecipacao", (container) => {
   container.innerHTML = `
     <div class="caixa">
@@ -486,7 +517,8 @@ Abas.registrar("antecipacao", (container) => {
         <td>${esc(n.nome_emit)}</td><td>${esc(n.uf_origem)}</td>
         <td>${esc(n.nome_dest)}</td><td>${esc(compBr(n.competencia))}</td>
         <td>${n.itens}${n.pendentes ? ` <span class="conc-alerta">(${n.pendentes} aguardando)</span>` : ""}</td>
-        <td class="conc-num">${esc(dinheiro(n.a_recolher))}</td>
+        <td class="conc-num">${esc(dinheiro(n.a_recolher))}${n.reducao && n.reducao.com_reducao
+          ? `<div class="dica" title="${esc(textoReducaoAntecipacao(n))}">com ${pct(n.reducao.percentual)} de redução: ${esc(n.reducao.com_reducao.texto)}</div>` : ""}</td>
         <td class="${classeSituacao(n.estado)}">${esc(n.estado_rotulo)}</td>
       </tr>`).join("")
       || `<tr><td colspan="9">Nenhuma nota. Importe os XML na subtela "Importar".</td></tr>`;
@@ -623,7 +655,10 @@ Abas.registrar("antecipacao", (container) => {
         <div class="cartoes">
           <div class="cartao"><span class="valor">${esc(dinheiro(nota.a_recolher))}</span><span class="rotulo">A recolher (itens decididos)</span></div>
           <div class="cartao ${nota.pendentes ? "vermelho" : "verde"}"><span class="valor">${nota.pendentes}</span><span class="rotulo">Itens aguardando decisão</span></div>
+          ${nota.reducao.com_reducao ? `<div class="cartao verde" id="ant-n-reducao"><span class="valor">${esc(nota.reducao.com_reducao.texto)}</span><span class="rotulo">Com ${pct(nota.reducao.percentual)} de redução (simulação), pagando até ${esc(dataBr(nota.reducao.vencimento))}</span></div>` : ""}
         </div>
+        ${nota.reducao.com_reducao ? `<p class="dica">Redução de ${esc(nota.reducao.valor.texto)} sobre a antecipação parcial de ${esc(nota.reducao.parcial.texto)}. O sistema não verifica o credenciamento nem o pagamento no prazo.</p>` : ""}
+        ${nota.reducao.motivo === "nao_credenciada" ? `<p class="dica conc-alerta" id="ant-n-sem-reducao">Empresa do Simples Nacional sem o credenciamento na SEFAZ-BA marcado: a redução de ${pct(nota.reducao.percentual)} (pagamento até o dia 25) não é simulada. Se a empresa é credenciada, marque a caixa abaixo e clique em "Salvar empresa".</p>` : ""}
 
         <div class="linha-form conc-acoes">
           <label>Tipo de cálculo
@@ -781,6 +816,7 @@ Abas.registrar("antecipacao", (container) => {
           method: "PUT", json: { regime: $("ant-n-regime").value,
             credenciada: $("ant-n-credenciada").checked } });
         abrirNota(nota.id);
+        carregarNotas();   // a lista mostra a redução, que depende da empresa
       } catch (erro) { status("ant-n-status", erro.message, "erro"); }
     });
 
@@ -809,8 +845,19 @@ Abas.registrar("antecipacao", (container) => {
     });
 
     $("ant-n-aprovar").addEventListener("click", async () => {
-      const sim = await confirmar("Aprovar a nota",
-        `O valor de ${dinheiro(nota.a_recolher)} passa a contar no total a recolher da empresa. Confirma?`);
+      const pergunta = perguntaAprovacaoAntecipacao(nota);
+      if (!pergunta.pode) {
+        if (!editavel) { status("ant-n-status", pergunta.mensagem, "erro"); return; }
+        // Deixa marcado o que falta decidir e leva a pessoa até o formulário.
+        const semDecisao = new Set(nota.lista_itens.filter((i) => !i.decisao).map((i) => i.id));
+        marcas().forEach((m) => { m.checked = semDecisao.has(Number(m.value)); });
+        $("ant-marcar-todos").checked = false;
+        status("ant-l-status", pergunta.mensagem, "erro");
+        $("ant-lote").scrollIntoView({ block: "center" });
+        $("ant-l-finalidade").focus({ preventScroll: true });
+        return;
+      }
+      const sim = await confirmar("Aprovar a nota", pergunta.mensagem);
       if (sim) refazer(() => api(`/api/antecipacao/notas/${nota.id}/aprovar`,
         { json: { revision: nota.revision } }), "ant-n-status");
     });

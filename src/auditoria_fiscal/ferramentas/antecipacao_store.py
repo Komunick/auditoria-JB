@@ -47,6 +47,42 @@ CONFIG_PADRAO = {
 
 MAX_MOTIVO = 500
 
+# Por que uma nota (ou um total) fica sem a reducao simulada. Vazio = aplicada.
+SEM_REDUCAO_REGIME = "regime_nao_informado"
+SEM_REDUCAO_FORA_DO_SIMPLES = "fora_do_simples"
+SEM_REDUCAO_CREDENCIAMENTO = "nao_credenciada"
+SEM_REDUCAO_PARCIAL = "sem_antecipacao_parcial"
+
+# Tipo de cada item: o que a modalidade forca, ou o da nota (spec 032).
+_TIPO_DO_ITEM_SQL = (
+    "CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade"
+    " WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples')"
+    " THEN 'parcial' ELSE 'difal' END")
+# Antecipacao parcial ja decidida de UMA nota: a base da reducao simulada.
+_PARCIAL_DA_NOTA_SQL = (
+    "(SELECT COALESCE(SUM(i.a_recolher), 0) FROM item i WHERE i.nota_id=n.id"
+    f" AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='parcial')")
+
+
+def simular_reducao(regime: str, credenciada, parcial: int,
+                    percentual: Decimal) -> tuple[int | None, str]:
+    """Reducao simulada (centavos) e, quando nao ha, o motivo.
+
+    So para empresa do Simples Nacional marcada como credenciada na SEFAZ-BA
+    (P-04) e so sobre a antecipacao parcial (art. 274 do RICMS/BA, spec 032).
+    O credenciamento e' informado por pessoa; o pagamento ate o dia 25 NAO e'
+    verificado."""
+    if not regime:
+        return None, SEM_REDUCAO_REGIME
+    if regime != ab.REGIME_SIMPLES:
+        return None, SEM_REDUCAO_FORA_DO_SIMPLES
+    if not credenciada:
+        return None, SEM_REDUCAO_CREDENCIAMENTO
+    if not parcial:
+        return None, SEM_REDUCAO_PARCIAL
+    return ab.centavos(ab.reducao_simulada(ab.de_centavos(parcial),
+                                           percentual)), ""
+
 
 class ConcorrenciaError(Exception):
     """A nota mudou desde que o cliente a leu."""
@@ -1127,15 +1163,34 @@ class AntecipacaoStore:
             f"SELECT COUNT(*) AS n FROM nota n{onde}", valores).fetchone()["n"]
         linhas = self._conn.execute(
             "SELECT n.*, e.regime, e.credenciada,"
+            f" {_PARCIAL_DA_NOTA_SQL} AS parcial,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id) AS itens,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id"
             "   AND i.decisao='') AS pendentes"
             f" FROM nota n JOIN empresa e ON e.cnpj=n.cnpj_dest{onde}"
             " ORDER BY n.dt_emissao DESC, n.id DESC LIMIT ? OFFSET ?",
             (*valores, limite, (pagina - 1) * limite)).fetchall()
-        return {"itens": [dict(l) for l in linhas], "total": total,
-                "pagina": pagina, "limite": limite,
+        config = self.configuracao()
+        return {"itens": [self._com_reducao(dict(l), config) for l in linhas],
+                "total": total, "pagina": pagina, "limite": limite,
                 "paginas": max(1, -(-total // limite))}
+
+    @staticmethod
+    def _com_reducao(nota: dict, config: dict) -> dict:
+        """Junta a nota a reducao simulada dela: o que a tela mostra ao lado
+        do valor a recolher, antes e depois de aprovar. A base e' so a
+        antecipacao parcial ja decidida."""
+        reducao, motivo = simular_reducao(
+            nota["regime"], nota["credenciada"], nota["parcial"],
+            Decimal(config["reducao_percentual"]))
+        nota["reducao_percentual"] = config["reducao_percentual"]
+        nota["reducao_simulada"] = reducao
+        nota["reducao_motivo"] = motivo
+        nota["a_recolher_com_reducao"] = (
+            None if reducao is None else nota["a_recolher"] - reducao)
+        nota["vencimento_referencia"] = ab.vencimento_de_referencia(
+            nota["competencia"], config["dia_vencimento"]).isoformat()
+        return nota
 
     @staticmethod
     def _item_dict(linha) -> dict:
@@ -1146,7 +1201,8 @@ class AntecipacaoStore:
 
     def detalhar(self, nota_id: int) -> dict:
         nota = self._conn.execute(
-            "SELECT n.*, e.regime, e.credenciada FROM nota n JOIN empresa e"
+            f"SELECT n.*, e.regime, e.credenciada, {_PARCIAL_DA_NOTA_SQL}"
+            " AS parcial FROM nota n JOIN empresa e"
             " ON e.cnpj=n.cnpj_dest WHERE n.id=?", (nota_id,)).fetchone()
         if nota is None:
             raise LookupError("Nota não encontrada.")
@@ -1155,7 +1211,7 @@ class AntecipacaoStore:
         eventos = [dict(l) for l in self._conn.execute(
             "SELECT tipo, detalhe, usuario_login, criado_em FROM evento"
             " WHERE nota_id=? ORDER BY id", (nota_id,))]
-        dados = dict(nota)
+        dados = self._com_reducao(dict(nota), self.configuracao())
         dados["componentes"] = json.loads(dados["componentes"])
         dados["itens"] = itens
         dados["grupos"] = agrupar(itens)
@@ -1180,13 +1236,12 @@ class AntecipacaoStore:
             " COALESCE(SUM(CASE WHEN n.estado='em_revisao'"
             "   AND i.decisao='calcular' THEN i.a_recolher END), 0)"
             "   AS em_revisao,"
-            # Tipo de cada item: o que a modalidade forca, ou o da nota
-            # (spec 032). A reducao simulada so alcanca a antecipacao parcial.
+            # A reducao simulada so alcanca a antecipacao parcial.
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
-            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='parcial'"
+            f"   AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='parcial'"
             "   THEN i.a_recolher END), 0) AS aprovado_parcial,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
-            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='difal'"
+            f"   AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='difal'"
             "   THEN i.a_recolher END), 0) AS aprovado_difal,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
             "   AND i.decisao='calcular' AND i.modalidade='total'"
@@ -1203,20 +1258,14 @@ class AntecipacaoStore:
             dados["vencimento_referencia"] = ab.vencimento_de_referencia(
                 linha["competencia"], config["dia_vencimento"]).isoformat()
             dados["reducao_percentual"] = config["reducao_percentual"]
-            # Simulacao: so para empresa do Simples Nacional credenciada na
-            # SEFAZ-BA (P-04) e so sobre a antecipacao parcial (art. 274 do
-            # RICMS/BA). Credenciamento e' informado por pessoa; pagamento ate
-            # o dia 25 NAO e' verificado.
             dados["credenciada"] = bool(linha["credenciada"])
-            if (linha["regime"] == ab.REGIME_SIMPLES and linha["credenciada"]
-                    and linha["aprovado_parcial"]):
-                reducao = ab.centavos(ab.reducao_simulada(
-                    ab.de_centavos(linha["aprovado_parcial"]), percentual))
-                dados["reducao_simulada"] = reducao
-                dados["aprovado_com_reducao"] = linha["aprovado"] - reducao
-            else:
-                dados["reducao_simulada"] = None
-                dados["aprovado_com_reducao"] = None
+            reducao, motivo = simular_reducao(
+                linha["regime"], linha["credenciada"],
+                linha["aprovado_parcial"], percentual)
+            dados["reducao_simulada"] = reducao
+            dados["reducao_motivo"] = motivo
+            dados["aprovado_com_reducao"] = (
+                None if reducao is None else linha["aprovado"] - reducao)
             saida.append(dados)
         return saida
 
