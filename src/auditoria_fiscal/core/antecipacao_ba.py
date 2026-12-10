@@ -769,14 +769,25 @@ def recusa_da_nota(nota: NotaEntrada) -> tuple[str, str] | None:
     if nota.uf_destino != UF_DESTINO:
         return R_DESTINO, (f"O destinatário está em {nota.uf_destino or '?'}; "
                            "esta ferramenta calcula compras com destino BA.")
-    if nota.uf_origem == UF_DESTINO:
-        return R_ORIGEM_BA, "Origem BA: fora do escopo interestadual."
     if nota.uf_origem == "EX" or nota.uf_origem not in CODIGO_UF.values():
         return R_ORIGEM_EXTERIOR, (f"UF de origem '{nota.uf_origem or '?'}' "
                                    "fora do escopo (importação direta ou UF inválida).")
     if len(nota.cnpj_dest) != 14:
         return R_SEM_CNPJ, "O destinatário não tem CNPJ."
     return None
+
+
+MOTIVO_ORIGEM_BA = ("Fornecedor da Bahia: compra dentro do estado, sem "
+                    "antecipação nem DIFAL a calcular.")
+
+
+def sem_antecipacao(nota: NotaEntrada) -> str | None:
+    """Motivo para a nota ser guardada SEM conta (spec 034), ou None.
+
+    A compra de fornecedor da Bahia nao e' interestadual: nao tem antecipacao
+    parcial nem DIFAL. Ela entra so para a pessoa enxergar o que e' e o que
+    nao e' de fora do estado; nenhum item e' calculado."""
+    return MOTIVO_ORIGEM_BA if nota.uf_origem == UF_DESTINO else None
 
 
 # ----------------------------------------------------------------------

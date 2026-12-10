@@ -472,6 +472,10 @@ definida devem permanecer inativos até a configuração pelo escritório.
 .\.venv\Scripts\python.exe tests\test_nfe_distribuicao.py  # busca na SEFAZ pela chave: pedido, resposta, certificado e cliente (SEFAZ falsa)
 .\.venv\Scripts\python.exe tests\test_web_antecipacao_sefaz.py # busca pela chave na web: acesso, limites e sigilo
 .\.venv\Scripts\python.exe tests\test_tour_ui.py           # aviso de novidade na Central e tour da aba 11 (usa Node)
+.\.venv\Scripts\python.exe tests\test_antecipacao_reducao_nota.py  # reducao de 20% na nota e nota com item sem decisao
+.\.venv\Scripts\python.exe tests\test_antecipacao_aprovacao_ui.py # pergunta do Aprovar nota e reducao na tela (usa Node)
+.\.venv\Scripts\python.exe tests\test_antecipacao_origem_bahia.py # nota da Bahia sem conta e filtros da lista
+.\.venv\Scripts\python.exe tests\test_antecipacao_filtros_ui.py  # area de filtros e origem na tela
 
 # Emissao de NFS-e (aba 8): nucleo, banco e saidas
 .\.venv\Scripts\python.exe tests\test_documentos_br.py    # CPF, CNPJ, decimal e pacote xlsx compartilhados

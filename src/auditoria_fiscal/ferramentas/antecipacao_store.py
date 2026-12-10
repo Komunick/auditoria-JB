@@ -31,7 +31,12 @@ VERSAO_SCHEMA = 4
 
 ESTADO_REVISAO = "em_revisao"
 ESTADO_APROVADA = "aprovada"
-ESTADOS = {ESTADO_REVISAO: "Em revisão", ESTADO_APROVADA: "Aprovada"}
+# Nota de fornecedor da Bahia (spec 034): guardada para consulta, sem conta,
+# sem revisao e sem aprovacao. Nunca entra em total nem em exportacao.
+ESTADO_SEM_ANTECIPACAO = "sem_antecipacao"
+ESTADOS = {ESTADO_REVISAO: "Em revisão", ESTADO_APROVADA: "Aprovada",
+           ESTADO_SEM_ANTECIPACAO: "Sem antecipação (Bahia)"}
+ORIGENS = ("ba", "fora")
 
 ORIGEM_AUTOMATICA = "automatica"
 ORIGEM_REVISOR = "revisor"
@@ -46,6 +51,42 @@ CONFIG_PADRAO = {
 }
 
 MAX_MOTIVO = 500
+
+# Por que uma nota (ou um total) fica sem a reducao simulada. Vazio = aplicada.
+SEM_REDUCAO_REGIME = "regime_nao_informado"
+SEM_REDUCAO_FORA_DO_SIMPLES = "fora_do_simples"
+SEM_REDUCAO_CREDENCIAMENTO = "nao_credenciada"
+SEM_REDUCAO_PARCIAL = "sem_antecipacao_parcial"
+
+# Tipo de cada item: o que a modalidade forca, ou o da nota (spec 032).
+_TIPO_DO_ITEM_SQL = (
+    "CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade"
+    " WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples')"
+    " THEN 'parcial' ELSE 'difal' END")
+# Antecipacao parcial ja decidida de UMA nota: a base da reducao simulada.
+_PARCIAL_DA_NOTA_SQL = (
+    "(SELECT COALESCE(SUM(i.a_recolher), 0) FROM item i WHERE i.nota_id=n.id"
+    f" AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='parcial')")
+
+
+def simular_reducao(regime: str, credenciada, parcial: int,
+                    percentual: Decimal) -> tuple[int | None, str]:
+    """Reducao simulada (centavos) e, quando nao ha, o motivo.
+
+    So para empresa do Simples Nacional marcada como credenciada na SEFAZ-BA
+    (P-04) e so sobre a antecipacao parcial (art. 274 do RICMS/BA, spec 032).
+    O credenciamento e' informado por pessoa; o pagamento ate o dia 25 NAO e'
+    verificado."""
+    if not regime:
+        return None, SEM_REDUCAO_REGIME
+    if regime != ab.REGIME_SIMPLES:
+        return None, SEM_REDUCAO_FORA_DO_SIMPLES
+    if not credenciada:
+        return None, SEM_REDUCAO_CREDENCIAMENTO
+    if not parcial:
+        return None, SEM_REDUCAO_PARCIAL
+    return ab.centavos(ab.reducao_simulada(ab.de_centavos(parcial),
+                                           percentual)), ""
 
 
 class ConcorrenciaError(Exception):
@@ -771,8 +812,9 @@ class AntecipacaoStore:
     def importar(self, nota: ab.NotaEntrada, *, sha256: str,
                  parametros: ab.Parametros, finalidade: str = "",
                  usuario_id: int = 0, usuario_login: str = "") -> dict:
-        """Grava a nota em revisao. Devolve a situacao: importada, duplicada
-        ou recusada (fora do escopo) — nunca sobrescreve uma chave existente."""
+        """Grava a nota em revisao. Devolve a situacao: importada, duplicada,
+        recusada (fora do escopo) ou sem_antecipacao (fornecedor da Bahia:
+        guardada sem conta) — nunca sobrescreve uma chave existente."""
         if finalidade and finalidade not in ab.FINALIDADES:
             raise ab.ErroAntecipacao("FINALIDADE_INVALIDA",
                                      "Finalidade desconhecida.")
@@ -780,6 +822,7 @@ class AntecipacaoStore:
         if recusa:
             return {"situacao": "recusada", "chave": nota.chave,
                     "codigo": recusa[0], "mensagem": recusa[1]}
+        motivo_fora = ab.sem_antecipacao(nota)
 
         def _importar(conn):
             existente = conn.execute(
@@ -827,6 +870,30 @@ class AntecipacaoStore:
                      ab.centavos(it.v_icms), ab.centavos(it.v_bc_st),
                      ab.centavos(it.v_st), ab.centavos(it.v_fcp),
                      ab.centavos(it.v_cred_sn), finalidade))
+            if motivo_fora:
+                # Sem conta: os itens ficam fora do calculo, com o motivo, e a
+                # nota nao passa por revisao nem aprovacao.
+                conn.execute("UPDATE nota SET estado=? WHERE id=?",
+                             (ESTADO_SEM_ANTECIPACAO, nota_id))
+                for linha in conn.execute(
+                        "SELECT id, v_prod FROM item WHERE nota_id=?",
+                        (nota_id,)).fetchall():
+                    valor = ab.de_centavos(linha["v_prod"] or 0)
+                    conn.execute(
+                        "UPDATE item SET decisao=?, decisao_origem=?,"
+                        " decisao_motivo=?, memoria=? WHERE id=?",
+                        (ab.DECISAO_EXCLUIR, ORIGEM_AUTOMATICA, motivo_fora,
+                         _json({"valor_operacao": f"{valor:.2f}"}),
+                         linha["id"]))
+                self._evento(
+                    conn, "nota_importada",
+                    f"{len(nota.itens)} item(ns); origem BA, guardada sem "
+                    f"antecipação; sha256 {sha256[:12]}",
+                    nota_id=nota_id, chave=nota.chave, usuario_id=usuario_id,
+                    usuario_login=usuario_login)
+                return {"situacao": "sem_antecipacao", "chave": nota.chave,
+                        "nota_id": nota_id, "itens": len(nota.itens),
+                        "mensagem": motivo_fora}
             soma = self._recalcular(conn, nota_id)
             pendentes = conn.execute(
                 "SELECT COUNT(*) AS n FROM item WHERE nota_id=? AND decisao=''",
@@ -856,6 +923,12 @@ class AntecipacaoStore:
             raise LookupError("Nota não encontrada.")
         if revision is None or int(revision) != nota["revision"]:
             raise ConcorrenciaError(nota["revision"])
+        if (nota["estado"] == ESTADO_SEM_ANTECIPACAO
+                and estado != ESTADO_SEM_ANTECIPACAO):
+            raise ab.ErroAntecipacao(
+                "NOTA_SEM_ANTECIPACAO",
+                "Nota de fornecedor da Bahia: não há antecipação a calcular "
+                "nem a aprovar.")
         if nota["estado"] != estado:
             if estado == ESTADO_REVISAO:
                 raise ab.ErroAntecipacao(
@@ -1079,12 +1152,17 @@ class AntecipacaoStore:
 
     def excluir_nota(self, nota_id: int, motivo: str, *, revision: int | None,
                      usuario_id: int = 0, usuario_login: str = "") -> dict:
-        """Descarta uma nota EM REVISAO (importacao errada). O evento fica."""
+        """Descarta uma nota EM REVISAO ou sem antecipacao (importacao
+        errada). Aprovada, so depois de reaberta. O evento fica."""
         texto = _motivo(motivo, True, "excluir a nota")
 
         def _excluir(conn):
-            nota = self._nota_para_mudar(conn, nota_id, revision,
-                                         ESTADO_REVISAO)
+            atual = conn.execute("SELECT estado FROM nota WHERE id=?",
+                                 (nota_id,)).fetchone()
+            esperado = (ESTADO_SEM_ANTECIPACAO
+                        if atual and atual["estado"] == ESTADO_SEM_ANTECIPACAO
+                        else ESTADO_REVISAO)
+            nota = self._nota_para_mudar(conn, nota_id, revision, esperado)
             conn.execute("DELETE FROM item WHERE nota_id=?", (nota_id,))
             conn.execute("DELETE FROM nota WHERE id=?", (nota_id,))
             self._evento(conn, "nota_excluida", texto, nota_id=nota_id,
@@ -1098,8 +1176,38 @@ class AntecipacaoStore:
 
     @staticmethod
     def _filtros(cnpj: str = "", competencia: str = "", estado: str = "",
-                 texto: str = "") -> tuple[str, list]:
+                 texto: str = "", origem: str = "", uf: str = "",
+                 fornecedor: str = "", pendentes: bool = False,
+                 so_calculo: bool = False) -> tuple[str, list]:
+        """`so_calculo` deixa de fora o que foi guardado sem conta (fornecedor
+        da Bahia): e' o filtro dos totais e da exportacao."""
         onde, valores = [], []
+        if so_calculo:
+            onde.append("n.estado<>?")
+            valores.append(ESTADO_SEM_ANTECIPACAO)
+        if origem:
+            if origem not in ORIGENS:
+                raise ValueError("Origem desconhecida.")
+            onde.append("n.uf_origem=?" if origem == "ba" else "n.uf_origem<>?")
+            valores.append(ab.UF_DESTINO)
+        if uf:
+            sigla = uf.strip().upper()
+            if sigla not in ab.CODIGO_UF.values():
+                raise ValueError("UF desconhecida.")
+            onde.append("n.uf_origem=?")
+            valores.append(sigla)
+        if fornecedor and fornecedor.strip():
+            trecho = fornecedor.strip()[:80]
+            digitos = ab.so_digitos(trecho)
+            if digitos and len(digitos) >= 4:
+                onde.append("(n.nome_emit LIKE ? OR n.cnpj_emit LIKE ?)")
+                valores += [f"%{trecho}%", f"%{digitos}%"]
+            else:
+                onde.append("n.nome_emit LIKE ?")
+                valores.append(f"%{trecho}%")
+        if pendentes:
+            onde.append("EXISTS (SELECT 1 FROM item i WHERE i.nota_id=n.id"
+                        " AND i.decisao='')")
         if cnpj:
             onde.append("n.cnpj_dest=?")
             valores.append(ab.so_digitos(cnpj))
@@ -1125,17 +1233,48 @@ class AntecipacaoStore:
         onde, valores = self._filtros(**filtros)
         total = self._conn.execute(
             f"SELECT COUNT(*) AS n FROM nota n{onde}", valores).fetchone()["n"]
+        # Quantas notas ha de cada origem com os outros filtros aplicados: e' o
+        # numero que a tela mostra em "De fora da Bahia" e "Da Bahia".
+        sem_origem = {k: v for k, v in filtros.items()
+                      if k not in ("origem", "uf")}
+        onde_o, valores_o = self._filtros(**sem_origem)
+        por_origem = self._conn.execute(
+            "SELECT COUNT(*) AS todas, COALESCE(SUM(CASE WHEN n.uf_origem=?"
+            f" THEN 1 ELSE 0 END), 0) AS ba FROM nota n{onde_o}",
+            (ab.UF_DESTINO, *valores_o)).fetchone()
         linhas = self._conn.execute(
             "SELECT n.*, e.regime, e.credenciada,"
+            f" {_PARCIAL_DA_NOTA_SQL} AS parcial,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id) AS itens,"
             " (SELECT COUNT(*) FROM item i WHERE i.nota_id=n.id"
             "   AND i.decisao='') AS pendentes"
             f" FROM nota n JOIN empresa e ON e.cnpj=n.cnpj_dest{onde}"
             " ORDER BY n.dt_emissao DESC, n.id DESC LIMIT ? OFFSET ?",
             (*valores, limite, (pagina - 1) * limite)).fetchall()
-        return {"itens": [dict(l) for l in linhas], "total": total,
-                "pagina": pagina, "limite": limite,
+        config = self.configuracao()
+        return {"itens": [self._com_reducao(dict(l), config) for l in linhas],
+                "total": total, "pagina": pagina, "limite": limite,
+                "origens": {"todas": por_origem["todas"],
+                            "ba": por_origem["ba"],
+                            "fora": por_origem["todas"] - por_origem["ba"]},
                 "paginas": max(1, -(-total // limite))}
+
+    @staticmethod
+    def _com_reducao(nota: dict, config: dict) -> dict:
+        """Junta a nota a reducao simulada dela: o que a tela mostra ao lado
+        do valor a recolher, antes e depois de aprovar. A base e' so a
+        antecipacao parcial ja decidida."""
+        reducao, motivo = simular_reducao(
+            nota["regime"], nota["credenciada"], nota["parcial"],
+            Decimal(config["reducao_percentual"]))
+        nota["reducao_percentual"] = config["reducao_percentual"]
+        nota["reducao_simulada"] = reducao
+        nota["reducao_motivo"] = motivo
+        nota["a_recolher_com_reducao"] = (
+            None if reducao is None else nota["a_recolher"] - reducao)
+        nota["vencimento_referencia"] = ab.vencimento_de_referencia(
+            nota["competencia"], config["dia_vencimento"]).isoformat()
+        return nota
 
     @staticmethod
     def _item_dict(linha) -> dict:
@@ -1146,7 +1285,8 @@ class AntecipacaoStore:
 
     def detalhar(self, nota_id: int) -> dict:
         nota = self._conn.execute(
-            "SELECT n.*, e.regime, e.credenciada FROM nota n JOIN empresa e"
+            f"SELECT n.*, e.regime, e.credenciada, {_PARCIAL_DA_NOTA_SQL}"
+            " AS parcial FROM nota n JOIN empresa e"
             " ON e.cnpj=n.cnpj_dest WHERE n.id=?", (nota_id,)).fetchone()
         if nota is None:
             raise LookupError("Nota não encontrada.")
@@ -1155,7 +1295,7 @@ class AntecipacaoStore:
         eventos = [dict(l) for l in self._conn.execute(
             "SELECT tipo, detalhe, usuario_login, criado_em FROM evento"
             " WHERE nota_id=? ORDER BY id", (nota_id,))]
-        dados = dict(nota)
+        dados = self._com_reducao(dict(nota), self.configuracao())
         dados["componentes"] = json.loads(dados["componentes"])
         dados["itens"] = itens
         dados["grupos"] = agrupar(itens)
@@ -1166,7 +1306,8 @@ class AntecipacaoStore:
     def resumo(self, *, cnpj: str = "", competencia: str = "") -> list[dict]:
         """Totais por empresa e competencia. So nota APROVADA entra no valor
         a recolher; o que esta em revisao aparece a parte."""
-        onde, valores = self._filtros(cnpj=cnpj, competencia=competencia)
+        onde, valores = self._filtros(cnpj=cnpj, competencia=competencia,
+                                      so_calculo=True)
         config = self.configuracao()
         percentual = Decimal(config["reducao_percentual"])
         linhas = self._conn.execute(
@@ -1180,13 +1321,12 @@ class AntecipacaoStore:
             " COALESCE(SUM(CASE WHEN n.estado='em_revisao'"
             "   AND i.decisao='calcular' THEN i.a_recolher END), 0)"
             "   AS em_revisao,"
-            # Tipo de cada item: o que a modalidade forca, ou o da nota
-            # (spec 032). A reducao simulada so alcanca a antecipacao parcial.
+            # A reducao simulada so alcanca a antecipacao parcial.
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
-            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='parcial'"
+            f"   AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='parcial'"
             "   THEN i.a_recolher END), 0) AS aprovado_parcial,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
-            "   AND i.decisao='calcular' AND CASE WHEN i.modalidade IN ('parcial','difal','total') THEN i.modalidade WHEN n.metodo IN ('antecipacao_parcial','diferenca_simples') THEN 'parcial' ELSE 'difal' END='difal'"
+            f"   AND i.decisao='calcular' AND {_TIPO_DO_ITEM_SQL}='difal'"
             "   THEN i.a_recolher END), 0) AS aprovado_difal,"
             " COALESCE(SUM(CASE WHEN n.estado='aprovada'"
             "   AND i.decisao='calcular' AND i.modalidade='total'"
@@ -1203,27 +1343,21 @@ class AntecipacaoStore:
             dados["vencimento_referencia"] = ab.vencimento_de_referencia(
                 linha["competencia"], config["dia_vencimento"]).isoformat()
             dados["reducao_percentual"] = config["reducao_percentual"]
-            # Simulacao: so para empresa do Simples Nacional credenciada na
-            # SEFAZ-BA (P-04) e so sobre a antecipacao parcial (art. 274 do
-            # RICMS/BA). Credenciamento e' informado por pessoa; pagamento ate
-            # o dia 25 NAO e' verificado.
             dados["credenciada"] = bool(linha["credenciada"])
-            if (linha["regime"] == ab.REGIME_SIMPLES and linha["credenciada"]
-                    and linha["aprovado_parcial"]):
-                reducao = ab.centavos(ab.reducao_simulada(
-                    ab.de_centavos(linha["aprovado_parcial"]), percentual))
-                dados["reducao_simulada"] = reducao
-                dados["aprovado_com_reducao"] = linha["aprovado"] - reducao
-            else:
-                dados["reducao_simulada"] = None
-                dados["aprovado_com_reducao"] = None
+            reducao, motivo = simular_reducao(
+                linha["regime"], linha["credenciada"],
+                linha["aprovado_parcial"], percentual)
+            dados["reducao_simulada"] = reducao
+            dados["reducao_motivo"] = motivo
+            dados["aprovado_com_reducao"] = (
+                None if reducao is None else linha["aprovado"] - reducao)
             saida.append(dados)
         return saida
 
     def itens_para_exportar(self, *, cnpj: str = "", competencia: str = "",
                             estado: str = "") -> list[dict]:
         onde, valores = self._filtros(cnpj=cnpj, competencia=competencia,
-                                      estado=estado)
+                                      estado=estado, so_calculo=True)
         linhas = self._conn.execute(
             "SELECT n.chave, n.numero, n.serie, n.dt_emissao, n.competencia,"
             " n.cnpj_dest, n.nome_dest, n.cnpj_emit, n.nome_emit,"

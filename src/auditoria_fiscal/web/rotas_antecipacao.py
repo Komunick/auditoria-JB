@@ -27,7 +27,8 @@ from ..core.antecipacao_nfe import MAX_XML_BYTES, NFeInvalida, ler_nfe
 from ..core.nfse_certificado import MAX_PFX_BYTES
 from ..core.utils import formatar_moeda
 from ..ferramentas import nfe_dfe
-from ..ferramentas.antecipacao_store import (ESTADOS, AntecipacaoStore,
+from ..ferramentas.antecipacao_store import (ESTADO_SEM_ANTECIPACAO, ESTADOS,
+                                             AntecipacaoStore,
                                              ConcorrenciaError)
 from ..ferramentas.relatorio_antecipacao import (AVISO_HOMOLOGACAO,
                                                  AVISO_REDUCAO, gerar_apuracao)
@@ -49,7 +50,7 @@ MAX_CHAVES_SEFAZ = nd.LIMITE_POR_HORA
 # Regra violada por causa do ESTADO do registro e' 409; campo mal preenchido
 # e' 422.
 _CODIGOS_409 = {"NOTA_APROVADA", "NOTA_EM_REVISAO", "ITENS_SEM_DECISAO",
-                "REGIME_NAO_INFORMADO", "ITEM_SEM_CALCULO",
+                "REGIME_NAO_INFORMADO", "ITEM_SEM_CALCULO", "NOTA_SEM_ANTECIPACAO",
                 "VIGENCIA_SOBREPOSTA", "JA_ENCERRADA"}
 
 
@@ -132,12 +133,24 @@ def _nota_json(linha: dict) -> dict:
         "presuncao": bool(linha["presuncao"]),
         "estado": linha["estado"],
         "estado_rotulo": ESTADOS.get(linha["estado"], linha["estado"]),
+        # Fornecedor da Bahia (spec 034): guardada sem conta.
+        "sem_antecipacao": linha["estado"] == ESTADO_SEM_ANTECIPACAO,
         "regime": linha.get("regime") or "",
         "regime_rotulo": ab.REGIMES.get(linha.get("regime") or "",
                                         "Não informado"),
         "credenciada": bool(linha.get("credenciada")),
         "valor_total": dinheiro(linha["valor_total"]),
         "a_recolher": dinheiro(linha["a_recolher"]),
+        # Reducao simulada da nota (P-04): `valor` e `com_reducao` so existem
+        # quando ela se aplica; senao `motivo` diz por que nao.
+        "reducao": {
+            "percentual": linha["reducao_percentual"],
+            "parcial": dinheiro(linha["parcial"]),
+            "valor": dinheiro(linha["reducao_simulada"]),
+            "com_reducao": dinheiro(linha["a_recolher_com_reducao"]),
+            "motivo": linha["reducao_motivo"],
+            "vencimento": linha["vencimento_referencia"],
+        },
         "itens": linha.get("itens") if isinstance(linha.get("itens"), int) else None,
         "pendentes": linha.get("pendentes", 0),
         "revision": linha["revision"],
@@ -236,6 +249,8 @@ def catalogo(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
         "estados": _rotulos(ESTADOS),
         "componentes": _rotulos(ab.ROTULO_COMPONENTE),
         "ufs_origem": sorted(ab.UFS_7 + ab.UFS_12),
+        # Filtro da lista: inclui a BA (nota guardada sem antecipacao).
+        "ufs": sorted(set(ab.CODIGO_UF.values())),
         "configuracao": config,
         "limites": {"arquivos": MAX_ARQUIVOS,
                     "xml_mb": MAX_XML_BYTES // (1024 * 1024),
@@ -247,14 +262,19 @@ def catalogo(usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
 
 @router.get("/notas")
 def listar_notas(cnpj: str = "", competencia: str = "", estado: str = "",
-                 texto: str = "", pagina: int = 1, limite: int = 50,
+                 texto: str = "", origem: str = "", uf: str = "",
+                 fornecedor: str = "", pendentes: bool = False,
+                 pagina: int = 1, limite: int = 50,
                  usuario: Usuario = Depends(exigir_aba("antecipacao"))) -> dict:
+    """`origem`: "ba" (fornecedor da Bahia) ou "fora" (outros estados)."""
     dados = _executar(lambda s: s.listar_notas(
         pagina=pagina, limite=limite, cnpj=cnpj, competencia=competencia,
-        estado=estado, texto=texto))
+        estado=estado, texto=texto, origem=origem, uf=uf,
+        fornecedor=fornecedor, pendentes=pendentes))
     return {"itens": [_nota_json(n) for n in dados["itens"]],
             "total": dados["total"], "pagina": dados["pagina"],
-            "limite": dados["limite"], "paginas": dados["paginas"]}
+            "limite": dados["limite"], "paginas": dados["paginas"],
+            "origens": dados["origens"]}
 
 
 @router.get("/notas/{nota_id}")
@@ -292,6 +312,7 @@ def resumo(cnpj: str = "", competencia: str = "",
         "em_revisao": dinheiro(l["em_revisao"]),
         "reducao_percentual": l["reducao_percentual"],
         "reducao_simulada": dinheiro(l["reducao_simulada"]),
+        "reducao_motivo": l["reducao_motivo"],
         "aprovado_com_reducao": dinheiro(l["aprovado_com_reducao"]),
         "vencimento_referencia": l["vencimento_referencia"],
     } for l in linhas]}
@@ -370,12 +391,13 @@ def conferir_chaves(entrada: ChavesEntrada,
             linha.update(situacao="importada", nota_id=achada["nota_id"],
                          mensagem="Já importada ("
                                   + ESTADOS.get(achada["estado"], "") + ").")
-        elif linha["uf"] == ab.UF_DESTINO:
-            linha.update(situacao="fora_do_escopo",
-                         mensagem="Emitente da BA: fora do escopo interestadual.")
         elif linha["modelo"] != "55":
             linha.update(situacao="fora_do_escopo",
                          mensagem="Não é NF-e modelo 55.")
+        elif linha["uf"] == ab.UF_DESTINO:
+            linha.update(situacao="falta_xml",
+                         mensagem="Fornecedor da Bahia, sem antecipação. Ainda "
+                                  "não importada: envie o XML para guardá-la.")
         else:
             linha.update(situacao="falta_xml",
                          mensagem="Ainda não importada: envie o XML desta nota.")
@@ -492,12 +514,14 @@ def _importar_conteudo(store: AntecipacaoStore, nome: str, conteudo: bytes,
         if criado:
             os.remove(_caminho_xml(sha256))
         raise
-    if r["situacao"] != "importada" and criado:
+    if r["situacao"] not in ("importada", "sem_antecipacao") and criado:
         os.remove(_caminho_xml(sha256))
     linha = {"arquivo": nome, "situacao": r["situacao"],
              "chave": r.get("chave", ""), "nota_id": r.get("nota_id"),
-             "mensagem": r.get("mensagem", "")}
-    if r["situacao"] == "importada":
+             "uf": nota.uf_origem, "mensagem": r.get("mensagem", "")}
+    if r["situacao"] == "sem_antecipacao":
+        linha.update(itens=r["itens"])
+    elif r["situacao"] == "importada":
         linha.update(itens=r["itens"], pendentes=r["pendentes"],
                      a_recolher=dinheiro(r["a_recolher"]))
     elif r["situacao"] == "duplicada":
@@ -586,8 +610,11 @@ async def buscar_chaves(request: Request, chaves: str = Form(""),
                  "uf": partes.uf, "ano_mes": partes.ano_mes,
                  "numero": partes.numero, "serie": partes.serie}
         if partes.uf == ab.UF_DESTINO:
+            # Sem antecipacao: nao gasta a cota de consultas da SEFAZ.
             linha.update(situacao="fora_do_escopo",
-                         mensagem="Emitente da BA: fora do escopo interestadual.")
+                         mensagem="Fornecedor da Bahia, sem antecipação: a "
+                                  "SEFAZ não é consultada. Envie o XML para "
+                                  "guardar a nota.")
         elif partes.modelo != "55":
             linha.update(situacao="fora_do_escopo",
                          mensagem="Não é NF-e modelo 55.")

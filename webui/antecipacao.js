@@ -50,6 +50,12 @@ const TOUR_ANTECIPACAO = [
       + "dado faltante) espera a sua decisão, com o motivo.",
     alvo: ["#ant-lista", "#ant-sub-notas"],
     antes: _subtelaAntecipacao("notas") },
+  { titulo: "Filtros",
+    texto: "Separe as notas de fora da Bahia das notas de fornecedor da Bahia, que "
+      + "ficam guardadas sem conta. Filtre também por empresa, fornecedor, UF, "
+      + "competência, situação ou só as que têm item aguardando decisão.",
+    alvo: ["#ant-filtros", "#ant-sub-notas"],
+    antes: _subtelaAntecipacao("notas") },
   { titulo: "Dentro da nota",
     texto: "Defina a finalidade dos itens e, se algum for diferente do resto da nota, "
       + "o tipo dele (antecipação parcial, DIFAL ou antecipação total com MVA). Informe "
@@ -86,15 +92,44 @@ function iniciarTourAntecipacao() {
   } });
 }
 
+/* Redução simulada da nota, em uma frase (spec 033). Os números vêm prontos do
+   servidor; quando a redução não se aplica, devolve "". */
+function textoReducaoAntecipacao(nota) {
+  const r = nota.reducao;
+  if (!r || !r.valor || !r.com_reducao) return "";
+  const [ano, mes, dia] = String(r.vencimento || "").split("-");
+  const prazo = dia ? ` pagando até ${dia}/${mes}/${ano}` : "";
+  return `Com a redução de ${String(r.percentual).replace(".", ",")}% (simulação,`
+    + `${prazo}): ${r.com_reducao.texto}`;
+}
+
+/* O que a tela responde ao "Aprovar nota" (spec 033). Item aguardando decisão
+   não entra na soma e a nota não é aprovada com ele: perguntar se "o valor de
+   R$ 0,00 passa a contar" escondia o motivo. Com pendência, não há pergunta,
+   só o que falta fazer. */
+function perguntaAprovacaoAntecipacao(nota) {
+  const total = nota.a_recolher ? nota.a_recolher.texto : "—";
+  const n = Number(nota.pendentes) || 0;
+  if (n) {
+    return { pode: false, mensagem:
+      `${n === 1 ? "1 item aguarda" : `${n} itens aguardam`} decisão e não `
+      + `${n === 1 ? "entra" : "entram"} na soma; por isso o total da nota está em ${total}. `
+      + "Defina a finalidade ou a decisão desses itens e clique em "
+      + "\"Aplicar aos selecionados\" antes de aprovar." };
+  }
+  const reducao = textoReducaoAntecipacao(nota);
+  return { pode: true, mensagem:
+    `O valor de ${total} passa a contar no total a recolher da empresa.`
+    + `${reducao ? ` ${reducao}.` : ""} Confirma?` };
+}
+
 Abas.registrar("antecipacao", (container) => {
   container.innerHTML = `
     <div class="caixa">
       <h2>Antecipação e DIFAL — ICMS Bahia</h2>
-      <p class="dica">Lê os XML das compras de fora do estado, separa os
-         produtos por <b>CFOP e alíquota</b> e calcula o ICMS a recolher para a
-         Bahia, com a memória de cálculo de cada item. Toda nota nasce
-         <b>em revisão</b>: item com exceção (ST, isenção, redução de base, FCP,
-         dado faltante) só entra na soma depois que alguém decide.</p>
+      <p class="dica">Calcula o ICMS a recolher para a Bahia nas compras de
+         fora do estado, a partir dos XML. Toda nota nasce <b>em revisão</b> e
+         só conta depois de aprovada.</p>
       <p class="dica aviso" id="ant-aviso"></p>
       <p><button id="ant-tour" type="button">Como usar esta ferramenta</button></p>
       <p id="ant-status" class="status" role="status"></p>
@@ -110,21 +145,39 @@ Abas.registrar("antecipacao", (container) => {
       </nav>
 
       <section id="ant-sub-notas" class="conc-sub">
-        <div class="linha-form">
-          <label>Buscar
-            <input id="ant-f-texto" type="search" placeholder="Número, chave, fornecedor ou empresa">
-          </label>
-          <label>Empresa
-            <select id="ant-f-empresa"><option value="">Todas</option></select>
-          </label>
-          <label>Competência
-            <input id="ant-f-competencia" type="text" placeholder="mm/aaaa" maxlength="7" size="8">
-          </label>
-          <label>Situação
-            <select id="ant-f-estado"><option value="">Todas</option></select>
-          </label>
-          <button id="ant-f-limpar" type="button">Limpar</button>
-        </div>
+        <fieldset class="ant-filtros" id="ant-filtros">
+          <legend>Filtros <span id="ant-f-ativos" class="dica"></span></legend>
+          <div class="ant-origem" id="ant-f-origem" role="group" aria-label="Origem do fornecedor">
+            <button type="button" data-origem="" class="ativa" aria-pressed="true">Todas</button>
+            <button type="button" data-origem="fora" aria-pressed="false">De fora da Bahia</button>
+            <button type="button" data-origem="ba" aria-pressed="false">Da Bahia</button>
+          </div>
+          <div class="linha-form">
+            <label>Buscar
+              <input id="ant-f-texto" type="search" placeholder="Número, chave, fornecedor ou empresa">
+            </label>
+            <label>Empresa
+              <select id="ant-f-empresa"><option value="">Todas</option></select>
+            </label>
+            <label>Fornecedor
+              <input id="ant-f-fornecedor" type="search" placeholder="Nome ou CNPJ" size="18">
+            </label>
+            <label>UF de origem
+              <select id="ant-f-uf"><option value="">Todas</option></select>
+            </label>
+            <label>Competência
+              <input id="ant-f-competencia" type="text" placeholder="mm/aaaa" maxlength="7" size="8">
+            </label>
+            <label>Situação
+              <select id="ant-f-estado"><option value="">Todas</option></select>
+            </label>
+            <label class="pat-checkbox">
+              <span>Só com item aguardando decisão</span>
+              <input id="ant-f-pendentes" type="checkbox">
+            </label>
+            <button id="ant-f-limpar" type="button">Limpar filtros</button>
+          </div>
+        </fieldset>
         <div class="rolagem"><table id="ant-lista">
           <thead><tr>
             <th>Emissão</th><th>Nota</th><th>Fornecedor</th><th>UF</th>
@@ -143,12 +196,10 @@ Abas.registrar("antecipacao", (container) => {
 
       <section id="ant-sub-importar" class="conc-sub oculto">
         <div id="ant-importar-area" class="oculto">
-          <p class="dica">Selecione um ou vários XML de NF-e (até
-             <span id="ant-lim-arquivos"></span> por envio) e diga o tipo de
-             cálculo. <b>Antecipação parcial</b> (compra para revenda): valor
-             da nota × diferença de alíquotas. <b>DIFAL</b> (uso e consumo ou
-             ativo): base por dentro, dividida por 0,795, × diferença de
-             alíquotas. Dá para trocar depois, na nota ou item a item.</p>
+          <p class="dica">Envie até <span id="ant-lim-arquivos"></span> XML de
+             NF-e por vez. <b>Antecipação parcial</b> para revenda,
+             <b>DIFAL</b> para uso, consumo ou ativo; dá para trocar depois.
+             Nota de fornecedor da Bahia é guardada sem conta.</p>
           <div class="linha-form">
             <label>Tipo de cálculo
               <select id="ant-i-metodo"></select>
@@ -168,18 +219,19 @@ Abas.registrar("antecipacao", (container) => {
             <button id="ant-importar" class="botao-primario" type="button">Importar XML</button>
             <span id="ant-i-status" class="status"></span>
           </div>
-          <div class="rolagem oculto" id="ant-i-resultado-caixa"><table id="ant-i-resultado">
-            <thead><tr><th>Arquivo</th><th>Resultado</th><th>Itens</th>
-              <th class="conc-num">A recolher</th><th>Observação</th></tr></thead>
-            <tbody></tbody>
-          </table></div>
+          <div class="oculto" id="ant-i-resultado-caixa">
+            <div class="ant-origem" id="ant-i-origem" role="group" aria-label="Origem do fornecedor"></div>
+            <div class="rolagem"><table id="ant-i-resultado">
+              <thead><tr><th>Arquivo</th><th>UF</th><th>Resultado</th><th>Itens</th>
+                <th class="conc-num">A recolher</th><th>Observação</th></tr></thead>
+              <tbody></tbody>
+            </table></div>
+          </div>
           <hr class="conc-divisor">
         </div>
         <h3 class="pat-titulo">Chaves de acesso</h3>
-        <p class="dica">Cole várias chaves (linha, espaço ou vírgula). O sistema
-           valida os 44 dígitos e diz quais já foram importadas e de quais
-           falta o XML. A chave não traz os produtos: eles vêm do XML, enviado
-           acima ou buscado na SEFAZ com o certificado da empresa.</p>
+        <p class="dica">Cole as chaves para saber quais notas já entraram e de
+           quais falta o XML.</p>
         <div class="linha-form">
           <label>Chaves
             <textarea id="ant-chaves" rows="4" cols="60" spellcheck="false"></textarea>
@@ -188,10 +240,9 @@ Abas.registrar("antecipacao", (container) => {
         </div>
         <div id="ant-sefaz-area" class="oculto">
           <p class="dica">Para <b>buscar na SEFAZ</b>, envie o certificado A1
-             da empresa destinatária. Ele é usado só nesta busca e não fica
-             guardado. Limite da SEFAZ: <span id="ant-s-limite"></span> chaves
-             por hora para cada CNPJ. A SEFAZ só entrega a nota completa se a
-             empresa já registrou a ciência da operação; sem isso vem só o
+             da empresa; ele não fica guardado. Limite:
+             <span id="ant-s-limite"></span> chaves por hora para cada CNPJ.
+             Sem a ciência da operação registrada, a SEFAZ devolve só o
              resumo e nada é importado.</p>
           <div class="linha-form">
             <label>Certificado A1 (.pfx)
@@ -208,11 +259,14 @@ Abas.registrar("antecipacao", (container) => {
           </div>
           <p class="dica" id="ant-s-ambiente"></p>
         </div>
-        <div class="rolagem oculto" id="ant-chaves-caixa"><table id="ant-chaves-resultado">
-          <thead><tr><th>Chave</th><th>UF</th><th>Mês</th><th>Nota</th>
-            <th>Situação</th></tr></thead>
-          <tbody></tbody>
-        </table></div>
+        <div class="oculto" id="ant-chaves-caixa">
+          <div class="ant-origem" id="ant-chaves-origem" role="group" aria-label="Origem do fornecedor"></div>
+          <div class="rolagem"><table id="ant-chaves-resultado">
+            <thead><tr><th>Chave</th><th>UF</th><th>Mês</th><th>Nota</th>
+              <th>Situação</th></tr></thead>
+            <tbody></tbody>
+          </table></div>
+        </div>
       </section>
 
       <section id="ant-sub-totais" class="conc-sub oculto">
@@ -433,6 +487,7 @@ Abas.registrar("antecipacao", (container) => {
   const classeSituacao = (s) => ({
     importada: "conc-ok", aprovada: "conc-ok", duplicada: "conc-alerta",
     em_revisao: "conc-alerta", recusada: "conc-erro", invalido: "conc-erro",
+    sem_antecipacao: "ant-neutro",
     invalida: "conc-erro", repetida: "conc-alerta", falta_xml: "conc-alerta",
     fora_do_escopo: "conc-erro", resumo: "conc-alerta",
     nao_localizada: "conc-alerta", rejeitada: "conc-erro",
@@ -467,7 +522,50 @@ Abas.registrar("antecipacao", (container) => {
     if ($("ant-f-empresa").value) p.set("cnpj", $("ant-f-empresa").value);
     if ($("ant-f-competencia").value.trim()) p.set("competencia", $("ant-f-competencia").value.trim());
     if ($("ant-f-estado").value) p.set("estado", $("ant-f-estado").value);
+    if (origemLista) p.set("origem", origemLista);
+    if ($("ant-f-uf").value) p.set("uf", $("ant-f-uf").value);
+    if ($("ant-f-fornecedor").value.trim()) p.set("fornecedor", $("ant-f-fornecedor").value.trim());
+    if ($("ant-f-pendentes").checked) p.set("pendentes", "true");
     return p;
+  }
+
+  /* Origem do fornecedor: "" (todas), "fora" (outros estados) ou "ba". */
+  let origemLista = "";
+  function marcarOrigem(grupo, valor) {
+    grupo.querySelectorAll("button[data-origem]").forEach((b) => {
+      const ativa = b.dataset.origem === valor;
+      b.classList.toggle("ativa", ativa);
+      b.setAttribute("aria-pressed", ativa ? "true" : "false");
+    });
+  }
+  $("ant-f-origem").addEventListener("click", (e) => {
+    const botao = e.target.closest("button[data-origem]");
+    if (!botao) return;
+    origemLista = botao.dataset.origem;
+    marcarOrigem($("ant-f-origem"), origemLista);
+    pagina = 1; carregarNotas();
+  });
+
+  /* Filtro de origem do resultado de uma importação: mostra ou esconde as
+     linhas já desenhadas, sem nova consulta. */
+  function filtroOrigemDoResultado(idGrupo, idTabela) {
+    const grupo = $(idGrupo);
+    const linhas = [...$(idTabela).querySelectorAll("tbody tr")];
+    const conta = (o) => linhas.filter((l) => l.dataset.origem === o).length;
+    const ba = conta("ba");
+    const fora = conta("fora");
+    grupo.classList.toggle("oculto", !ba);
+    grupo.innerHTML = `
+      <button type="button" data-origem="" class="ativa" aria-pressed="true">Todas (${linhas.length})</button>
+      <button type="button" data-origem="fora" aria-pressed="false">De fora da Bahia (${fora})</button>
+      <button type="button" data-origem="ba" aria-pressed="false">Da Bahia (${ba})</button>`;
+    grupo.onclick = (e) => {
+      const botao = e.target.closest("button[data-origem]");
+      if (!botao) return;
+      marcarOrigem(grupo, botao.dataset.origem);
+      linhas.forEach((l) => l.classList.toggle("oculto",
+        Boolean(botao.dataset.origem) && l.dataset.origem !== botao.dataset.origem));
+    };
   }
 
   async function carregarNotas() {
@@ -478,6 +576,14 @@ Abas.registrar("antecipacao", (container) => {
       dados = await api(`/api/antecipacao/notas?${p}`);
     } catch (erro) { status("ant-status", erro.message, "erro"); return; }
     status("ant-status", "");
+    const o = dados.origens || {};
+    const rotulosOrigem = { "": "Todas", fora: "De fora da Bahia", ba: "Da Bahia" };
+    $("ant-f-origem").querySelectorAll("button[data-origem]").forEach((b) => {
+      const n = o[b.dataset.origem || "todas"];
+      b.textContent = rotulosOrigem[b.dataset.origem] + (n === undefined ? "" : ` (${n})`);
+    });
+    const ativos = [...p.keys()].filter((k) => k !== "pagina").length;
+    $("ant-f-ativos").textContent = ativos ? `(${ativos} em uso)` : "";
     const corpo = $("ant-lista").querySelector("tbody");
     corpo.innerHTML = dados.itens.map((n) => `
       <tr class="conc-clicavel" data-id="${n.id}" tabindex="0">
@@ -486,10 +592,13 @@ Abas.registrar("antecipacao", (container) => {
         <td>${esc(n.nome_emit)}</td><td>${esc(n.uf_origem)}</td>
         <td>${esc(n.nome_dest)}</td><td>${esc(compBr(n.competencia))}</td>
         <td>${n.itens}${n.pendentes ? ` <span class="conc-alerta">(${n.pendentes} aguardando)</span>` : ""}</td>
-        <td class="conc-num">${esc(dinheiro(n.a_recolher))}</td>
+        <td class="conc-num">${n.sem_antecipacao ? "" : esc(dinheiro(n.a_recolher))}${n.reducao && n.reducao.com_reducao
+          ? `<div class="dica" title="${esc(textoReducaoAntecipacao(n))}">com ${pct(n.reducao.percentual)} de redução: ${esc(n.reducao.com_reducao.texto)}</div>` : ""}</td>
         <td class="${classeSituacao(n.estado)}">${esc(n.estado_rotulo)}</td>
       </tr>`).join("")
-      || `<tr><td colspan="9">Nenhuma nota. Importe os XML na subtela "Importar".</td></tr>`;
+      || `<tr><td colspan="9">${ativos
+        ? "Nenhuma nota com estes filtros."
+        : 'Nenhuma nota. Importe os XML na subtela "Importar".'}</td></tr>`;
     $("ant-pagina").textContent =
       `Página ${dados.pagina} de ${dados.paginas} — ${dados.total} nota(s)`;
     $("ant-anterior").disabled = dados.pagina <= 1;
@@ -501,13 +610,16 @@ Abas.registrar("antecipacao", (container) => {
     clearTimeout(espera);
     espera = setTimeout(() => { pagina = 1; carregarNotas(); }, 300);
   }
-  ["ant-f-texto", "ant-f-competencia"].forEach((id) =>
+  ["ant-f-texto", "ant-f-competencia", "ant-f-fornecedor"].forEach((id) =>
     $(id).addEventListener("input", aoFiltrar));
-  ["ant-f-empresa", "ant-f-estado"].forEach((id) =>
+  ["ant-f-empresa", "ant-f-estado", "ant-f-uf", "ant-f-pendentes"].forEach((id) =>
     $(id).addEventListener("change", aoFiltrar));
   $("ant-f-limpar").addEventListener("click", () => {
-    ["ant-f-texto", "ant-f-competencia"].forEach((id) => { $(id).value = ""; });
-    ["ant-f-empresa", "ant-f-estado"].forEach((id) => { $(id).value = ""; });
+    ["ant-f-texto", "ant-f-competencia", "ant-f-fornecedor"].forEach((id) => { $(id).value = ""; });
+    ["ant-f-empresa", "ant-f-estado", "ant-f-uf"].forEach((id) => { $(id).value = ""; });
+    $("ant-f-pendentes").checked = false;
+    origemLista = "";
+    marcarOrigem($("ant-f-origem"), "");
     pagina = 1; carregarNotas();
   });
   $("ant-anterior").addEventListener("click", () => { pagina -= 1; carregarNotas(); });
@@ -602,7 +714,61 @@ Abas.registrar("antecipacao", (container) => {
       </tr>`;
   }
 
+  /* Nota de fornecedor da Bahia: guardada só para consulta. Sem conta, sem
+     revisão e sem aprovação. */
+  function desenharNotaSemAntecipacao(nota) {
+    notaAberta = nota;
+    const caixa = $("ant-detalhe");
+    caixa.classList.remove("oculto");
+    caixa.innerHTML = `
+      <div class="caixa conc-bloco">
+        <h3>Nota ${esc(nota.numero)}/${esc(nota.serie)} —
+          <span class="ant-neutro">${esc(nota.estado_rotulo)}</span></h3>
+        <p class="dica">
+          Fornecedor: <b>${esc(nota.nome_emit)}</b> (${esc(cnpjBr(nota.cnpj_emit))}, ${esc(nota.uf_origem)}) ·
+          Empresa: <b>${esc(nota.nome_dest)}</b> (${esc(cnpjBr(nota.cnpj_dest))}) ·
+          Emissão ${esc(dataBr(nota.dt_emissao))} · Valor da nota ${esc(dinheiro(nota.valor_total))}<br>
+          Chave ${esc(nota.chave)}<br>
+          Importada por ${esc(nota.importada_por)} em ${esc(quandoBr(nota.importada_em))}
+        </p>
+        <p class="dica aviso" id="ant-n-sem-antecipacao">Fornecedor da Bahia: compra dentro
+          do estado, sem antecipação nem DIFAL a calcular. A nota fica guardada só para
+          consulta e não entra nos totais.</p>
+        <div class="rolagem"><table id="ant-itens">
+          <thead><tr><th>#</th><th>Produto</th><th>NCM</th><th>CFOP</th>
+            <th class="conc-num">Valor</th></tr></thead>
+          <tbody>${nota.lista_itens.map((i) => `
+            <tr><td>${esc(i.num_item)}</td><td>${esc(i.descricao)}</td>
+              <td>${esc(i.ncm)}</td><td>${esc(i.cfop)}</td>
+              <td class="conc-num">${reais(i.memoria.valor_operacao)}</td></tr>`).join("")}</tbody>
+        </table></div>
+        <div class="linha-form conc-acoes">
+          <button id="ant-n-danfe" type="button" class="${nota.tem_xml ? "" : "oculto"}">Abrir DANFE</button>
+          <label class="${pode.revisar ? "" : "oculto"}">Motivo
+            <input id="ant-n-motivo" type="text" size="36" maxlength="500">
+          </label>
+          <button id="ant-n-excluir" type="button" class="${pode.revisar ? "" : "oculto"}">Excluir nota</button>
+          <span id="ant-n-status" class="status"></span>
+        </div>
+      </div>`;
+    $("ant-n-danfe").addEventListener("click", () => abrirDanfeAntecipacao(nota.id));
+    $("ant-n-excluir").addEventListener("click", async () => {
+      const motivo = $("ant-n-motivo").value.trim();
+      if (!motivo) { status("ant-n-status", "Informe o motivo para excluir a nota.", "erro"); return; }
+      if (!await confirmar("Excluir a nota", "A nota sai da lista. O registro da exclusão fica no histórico. Confirma?")) return;
+      try {
+        await api(`/api/antecipacao/notas/${nota.id}/excluir`,
+          { json: { revision: nota.revision, motivo } });
+        caixa.classList.add("oculto");
+        notaAberta = null;
+        carregarNotas();
+      } catch (erro) { status("ant-n-status", erro.message, "erro"); }
+    });
+    caixa.scrollIntoView({ block: "nearest" });
+  }
+
   function desenharNota(nota) {
+    if (nota.sem_antecipacao) { desenharNotaSemAntecipacao(nota); return; }
     notaAberta = nota;
     const emRevisao = nota.estado === "em_revisao";
     const editavel = emRevisao && pode.revisar;
@@ -623,7 +789,10 @@ Abas.registrar("antecipacao", (container) => {
         <div class="cartoes">
           <div class="cartao"><span class="valor">${esc(dinheiro(nota.a_recolher))}</span><span class="rotulo">A recolher (itens decididos)</span></div>
           <div class="cartao ${nota.pendentes ? "vermelho" : "verde"}"><span class="valor">${nota.pendentes}</span><span class="rotulo">Itens aguardando decisão</span></div>
+          ${nota.reducao.com_reducao ? `<div class="cartao verde" id="ant-n-reducao"><span class="valor">${esc(nota.reducao.com_reducao.texto)}</span><span class="rotulo">Com ${pct(nota.reducao.percentual)} de redução (simulação), pagando até ${esc(dataBr(nota.reducao.vencimento))}</span></div>` : ""}
         </div>
+        ${nota.reducao.com_reducao ? `<p class="dica">Redução de ${esc(nota.reducao.valor.texto)} sobre a antecipação parcial de ${esc(nota.reducao.parcial.texto)}. Simulação: o pagamento no prazo não é verificado.</p>` : ""}
+        ${nota.reducao.motivo === "nao_credenciada" ? `<p class="dica conc-alerta" id="ant-n-sem-reducao">Sem a redução de ${pct(nota.reducao.percentual)}: a empresa do Simples não está marcada como credenciada na SEFAZ-BA. Se for, marque a caixa abaixo e salve.</p>` : ""}
 
         <div class="linha-form conc-acoes">
           <label>Tipo de cálculo
@@ -781,6 +950,7 @@ Abas.registrar("antecipacao", (container) => {
           method: "PUT", json: { regime: $("ant-n-regime").value,
             credenciada: $("ant-n-credenciada").checked } });
         abrirNota(nota.id);
+        carregarNotas();   // a lista mostra a redução, que depende da empresa
       } catch (erro) { status("ant-n-status", erro.message, "erro"); }
     });
 
@@ -809,8 +979,19 @@ Abas.registrar("antecipacao", (container) => {
     });
 
     $("ant-n-aprovar").addEventListener("click", async () => {
-      const sim = await confirmar("Aprovar a nota",
-        `O valor de ${dinheiro(nota.a_recolher)} passa a contar no total a recolher da empresa. Confirma?`);
+      const pergunta = perguntaAprovacaoAntecipacao(nota);
+      if (!pergunta.pode) {
+        if (!editavel) { status("ant-n-status", pergunta.mensagem, "erro"); return; }
+        // Deixa marcado o que falta decidir e leva a pessoa até o formulário.
+        const semDecisao = new Set(nota.lista_itens.filter((i) => !i.decisao).map((i) => i.id));
+        marcas().forEach((m) => { m.checked = semDecisao.has(Number(m.value)); });
+        $("ant-marcar-todos").checked = false;
+        status("ant-l-status", pergunta.mensagem, "erro");
+        $("ant-lote").scrollIntoView({ block: "center" });
+        $("ant-l-finalidade").focus({ preventScroll: true });
+        return;
+      }
+      const sim = await confirmar("Aprovar a nota", pergunta.mensagem);
       if (sim) refazer(() => api(`/api/antecipacao/notas/${nota.id}/aprovar`,
         { json: { revision: nota.revision } }), "ant-n-status");
     });
@@ -861,22 +1042,26 @@ Abas.registrar("antecipacao", (container) => {
     try {
       const dados = await api("/api/antecipacao/importar", { method: "POST", body: corpo });
       const rotulos = { importada: "Importada", duplicada: "Já importada",
+                        sem_antecipacao: "Guardada sem antecipação",
                         recusada: "Fora do escopo", invalido: "Arquivo inválido" };
       $("ant-i-resultado-caixa").classList.remove("oculto");
       $("ant-i-resultado").querySelector("tbody").innerHTML = dados.itens.map((l) => `
-        <tr>
-          <td>${esc(l.arquivo)}</td>
+        <tr data-origem="${origemDaUf(l.uf)}">
+          <td>${esc(l.arquivo)}</td><td>${esc(l.uf || "")}</td>
           <td class="${classeSituacao(l.situacao)}">${esc(rotulos[l.situacao] || l.situacao)}</td>
           <td>${l.itens ?? ""}${l.pendentes ? ` <span class="conc-alerta">(${l.pendentes} aguardando)</span>` : ""}</td>
           <td class="conc-num">${l.a_recolher ? esc(l.a_recolher.texto) : ""}</td>
           <td>${esc(l.mensagem || "")}</td>
         </tr>`).join("");
+      filtroOrigemDoResultado("ant-i-origem", "ant-i-resultado");
       const c = dados.contagem;
       status("ant-i-status",
         `${c.importada || 0} importada(s), ${c.duplicada || 0} já existente(s), `
+        + `${c.sem_antecipacao ? `${c.sem_antecipacao} da Bahia sem antecipação, ` : ""}`
         + `${(c.recusada || 0) + (c.invalido || 0)} fora.`, "ok");
       $("ant-i-arquivos").value = "";
       carregarEmpresas();
+      carregarNotas();
     } catch (erro) {
       status("ant-i-status", erro.message, "erro");
     } finally {
@@ -884,7 +1069,10 @@ Abas.registrar("antecipacao", (container) => {
     }
   });
 
+  const origemDaUf = (uf) => (uf ? (uf === "BA" ? "ba" : "fora") : "");
+
   function desenharChaves(itens, rotulos) {
+    rotulos = { sem_antecipacao: "Guardada sem antecipação", ...rotulos };
     $("ant-chaves-caixa").classList.remove("oculto");
     $("ant-chaves-resultado").querySelector("tbody").innerHTML = itens.map((l) => {
       const r = l.resumo;
@@ -897,7 +1085,7 @@ Abas.registrar("antecipacao", (container) => {
         + `${l.pendentes ? `, ${l.pendentes} aguardando decisão` : ""}; a recolher `
         + `${esc(l.a_recolher.texto)}</div>` : "";
       return `
-        <tr>
+        <tr data-origem="${origemDaUf(l.uf)}">
           <td>${esc(l.chave)}</td><td>${esc(l.uf || "")}</td>
           <td>${esc(compBr(l.ano_mes || ""))}</td>
           <td>${l.numero ? `${esc(l.numero)}/${esc(l.serie)}` : ""}</td>
@@ -905,6 +1093,7 @@ Abas.registrar("antecipacao", (container) => {
             <div class="dica">${esc(l.mensagem || "")}</div>${valor}${resumo}${sefaz}</td>
         </tr>`;
     }).join("") || `<tr><td colspan="5">Nenhuma chave no texto.</td></tr>`;
+    filtroOrigemDoResultado("ant-chaves-origem", "ant-chaves-resultado");
   }
 
   $("ant-conferir").addEventListener("click", async () => {
@@ -1197,6 +1386,8 @@ Abas.registrar("antecipacao", (container) => {
       + ". A redução simulada não alcança a antecipação total.";
     $("ant-lim-arquivos").textContent = catalogo.limites.arquivos;
     opcoes($("ant-f-estado"), catalogo.estados, { vazio: "Todas" });
+    $("ant-f-uf").innerHTML = `<option value="">Todas</option>`
+      + (catalogo.ufs || []).map((uf) => `<option>${esc(uf)}</option>`).join("");
     opcoes($("ant-i-metodo"), catalogo.metodos);
     $("ant-i-metodo").value = catalogo.configuracao.metodo_padrao;
     $("ant-i-finalidade").innerHTML = `<option value="">Definir na revisão</option>`
