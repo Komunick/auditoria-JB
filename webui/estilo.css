@@ -1407,3 +1407,23 @@ label.permissao input { margin-top: 3px; }
 .tour-sair { background: transparent; border-color: transparent; color: var(--texto-suave); padding-left: 0; }
 .tour-sair:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) { .tour-foco { transition: none; } }
+
+/* Aba 11: area de filtros e origem do fornecedor (spec 034). */
+.ant-filtros {
+  border: 1px solid var(--borda); border-radius: var(--r-xs);
+  padding: 10px 14px 14px; margin: 0 0 16px;
+}
+.ant-filtros legend {
+  padding: 0 6px; font-weight: 600; font-size: 12.5px; color: var(--texto-suave);
+}
+.ant-origem { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.ant-origem button {
+  border: 1px solid var(--borda); border-radius: 999px; background: transparent;
+  padding: 5px 13px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+  color: var(--texto-suave);
+}
+.ant-origem button:hover { background: var(--aba-inativa); color: var(--texto); }
+.ant-origem button.ativa {
+  border-color: var(--menta); color: var(--menta-texto); background: var(--menta-suave);
+}
+.ant-neutro { color: var(--texto-suave); font-weight: 600; }

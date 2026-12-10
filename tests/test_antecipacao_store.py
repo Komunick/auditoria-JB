@@ -108,9 +108,9 @@ def main() -> int:
            "a segunda importacao nao pode trocar o metodo da primeira")
 
     # Fora do escopo: nao entra.
-    fora = importar(store, fab.xml_nfe([fab.item(p_icms="18.00", v_icms="180.00")],
-                                       uf="BA", numero=9))
-    checar(fora["situacao"] == "recusada" and fora["codigo"] == ab.R_ORIGEM_BA,
+    fora = importar(store, fab.xml_nfe([fab.item(p_icms="7.00", v_icms="70.00")],
+                                       uf="GO", uf_dest="SP", numero=9))
+    checar(fora["situacao"] == "recusada" and fora["codigo"] == ab.R_DESTINO,
            fora)
     checar(store.contar("nota") == 3, "nota recusada nao pode ser gravada")
 
